@@ -39,7 +39,7 @@ pub async fn create(
     AuthUser(user): AuthUser,
     Json(req): Json<CreateReq>,
 ) -> AppResult<(StatusCode, Json<ShareOut>)> {
-    if !user.perms.share {
+    if !st.shares || !user.perms.share {
         return Err(AppError::forbidden());
     }
     let base = st.user_base(&user)?;
@@ -113,6 +113,10 @@ pub async fn delete(
 /// Resolve a public share id and a sub-path inside it.
 /// Returns (share root, target path).
 fn resolve_public(st: &AppState, id: &str, sub: &str) -> AppResult<(PathBuf, PathBuf)> {
+    // With share links off, links made before stop working too.
+    if !st.shares {
+        return Err(AppError::not_found());
+    }
     let now = util::now();
     let (share, owner) = st
         .db

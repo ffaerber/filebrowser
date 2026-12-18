@@ -279,6 +279,9 @@ const appCtx = {
 
 /* ================================================================== login */
 
+/** Public share links are allowed on this server. */
+const sharesOn = () => S.auth?.shares !== false;
+
 function renderLogin(msg) {
   closePreview();
   const auth = S.auth || { local_login: true, oidc: null };
@@ -318,7 +321,10 @@ function renderLogin(msg) {
         sso,
         sso && form ? h('div', { class: 'divider' }, 'or') : null,
         form,
-        !sso && !form ? h('p', {}, 'Sign-in is not configured.') : null)));
+        auth.header
+          ? [h('p', {}, 'You are not signed in. This File Browser is opened through a sign-in page in front of it; sign in there and come back.'),
+            h('button', { class: 'primary', onclick: () => location.reload() }, 'Try again')]
+          : (!sso && !form ? h('p', {}, 'Sign-in is not configured.') : null))));
   if (focus) focus.focus();
 }
 
@@ -354,14 +360,16 @@ function renderShell() {
       h('a', { class: 'logo', href: '#/' }, icon('folder'), 'File Browser'),
       search,
       h('div', { class: 'menu' },
-        p.share || p.admin ? h('button', { onclick: showShares }, 'Shares') : null,
+        (p.share || p.admin) && sharesOn() ? h('button', { onclick: showShares }, 'Shares') : null,
         p.admin ? h('button', { onclick: showUsers }, 'Users') : null,
-        S.user.source === 'oidc'
+        S.user.source === 'header'
+          ? h('span', { class: 'button static', title: 'Signed in through the sign-in page in front' }, S.user.username)
+          : S.user.source === 'oidc'
           ? (S.auth?.oidc?.account_url
             ? h('a', { class: 'button', href: S.auth.oidc.account_url, target: '_blank', rel: 'noopener', title: `Manage your account in ${S.auth.oidc.name}` }, S.user.username)
             : h('span', { class: 'button static' }, S.user.username))
           : h('button', { onclick: changePassword, title: 'Change password' }, S.user.username),
-        h('button', { onclick: logout }, 'Sign out'))),
+        S.user.source === 'header' ? null : h('button', { onclick: logout }, 'Sign out'))),
     h('div', { class: 'toolbar' }, S.el.crumbs, S.el.actions),
     S.el.content,
     S.el.uploads);
@@ -448,11 +456,11 @@ function renderActions() {
       a.append(b('New folder', newFolder), b('New file', newFile), b('Upload files', () => pickFiles(false)), b('Upload folder', () => pickFiles(true)));
     }
     if (!S.search) a.append(b('Download folder', () => triggerDownload(appCtx.url(S.path))));
-    if (p.share && !S.search) a.append(b('Share folder', () => shareDialog(S.path)));
+    if (p.share && sharesOn() && !S.search) a.append(b('Share folder', () => shareDialog(S.path)));
     return;
   }
   a.append(h('span', { class: 'count' }, `${n} selected`), b('Download', downloadSelected));
-  if (n === 1 && p.share) a.append(b('Share', () => shareDialog(sel[0])));
+  if (n === 1 && p.share && sharesOn()) a.append(b('Share', () => shareDialog(sel[0])));
   if (n === 1 && p.write) a.append(b('Rename', () => renameEntry(sel[0])));
   if (p.write) a.append(b('Move', () => moveCopy(sel, false)), b('Copy', () => moveCopy(sel, true)));
   if (p.delete) a.append(b('Delete', () => deleteEntries(sel), 'danger'));
@@ -1565,6 +1573,8 @@ async function showUsers() {
   if (!list) return;
   S.view = 'users';
   const oidc = S.auth?.oidc;
+  const gateway = S.auth?.header;
+  const sourceName = (u) => (u.source === 'oidc' ? oidc?.name : u.source === 'header' ? 'Sign-in page' : 'Local');
   const c = panel('Users',
     oidc?.admin_url ? h('a', { class: 'button', href: oidc.admin_url, target: '_blank', rel: 'noopener' }, `Open ${oidc.name} admin`) : null,
     S.auth?.local_login ? h('button', { class: 'primary', onclick: () => userForm() }, 'Add user') : null);
@@ -1573,17 +1583,20 @@ async function showUsers() {
       `Users and their permissions are managed in ${oidc.name}. Give people roles on the File Browser client: `,
       ['user', 'write', 'delete', 'share', 'admin'].map((r, i) => [i ? ', ' : '', h('code', {}, r)]),
       '. Changes apply at their next sign-in. People appear here after signing in once.')) : null,
+    gateway ? h('div', { class: 'notice' }, h('span', {},
+      'People sign in through the sign-in page in front of File Browser and appear here after their first visit. '
+      + 'You can change their folder and permissions here.')) : null,
     h('table', {},
-    h('thead', {}, h('tr', {}, h('th', {}, 'Username'), oidc ? h('th', {}, 'Source') : null, h('th', {}, 'Folder'), h('th', {}, 'Permissions'), h('th', {}))),
+    h('thead', {}, h('tr', {}, h('th', {}, 'Username'), oidc || gateway ? h('th', {}, 'Source') : null, h('th', {}, 'Folder'), h('th', {}, 'Permissions'), h('th', {}))),
     h('tbody', {}, list.map((u) => h('tr', {},
       h('td', {}, u.username, u.id === S.user.id ? h('span', { class: 'dim' }, ' (you)') : null),
-      oidc ? h('td', {}, u.source === 'oidc' ? oidc.name : 'Local') : null,
+      oidc || gateway ? h('td', {}, sourceName(u)) : null,
       h('td', {}, '/' + u.scope),
       h('td', {}, PERMS.some(([k]) => u.perms[k])
         ? PERMS.filter(([k]) => u.perms[k]).map(([k]) => [h('span', { class: 'badge' }, k), ' '])
         : h('span', { class: 'dim' }, 'read only')),
       h('td', { class: 'row-actions' },
-        u.source === 'local' ? h('button', { onclick: () => userForm(u) }, 'Edit') : null,
+        u.source !== 'oidc' ? h('button', { onclick: () => userForm(u) }, 'Edit') : null,
         ' ',
         u.id !== S.user.id ? h('button', {
           class: 'danger',
@@ -1602,16 +1615,18 @@ async function userForm(u) {
   const password = h('input', { type: 'password', autocomplete: 'new-password', required: !editing, placeholder: editing ? 'Leave blank to keep' : 'At least 8 characters' });
   const scope = h('input', { value: u?.scope || '', placeholder: 'Empty means the whole served folder' });
   const boxes = Object.fromEntries(PERMS.map(([k]) => [k, h('input', { type: 'checkbox', checked: editing ? u.perms[k] : k !== 'admin' })]));
+  const viaGateway = u?.source === 'header';
   const fields = [
-    h('label', {}, 'Username', username),
-    h('label', {}, 'Password', password),
+    viaGateway ? null : h('label', {}, 'Username', username),
+    viaGateway ? null : h('label', {}, 'Password', password),
     h('label', {}, 'Folder (relative to the served root)', scope),
     h('div', { class: 'perms' }, PERMS.map(([k, l]) => h('label', { class: 'check' }, boxes[k], l))),
   ];
   const ok = await formDialog(editing ? `Edit ${u.username}` : 'Add user', fields, editing ? 'Save' : 'Create', () => {
     const perms = Object.fromEntries(PERMS.map(([k]) => [k, boxes[k].checked]));
-    const body = { username: username.value.trim(), scope: scope.value.trim(), perms };
-    if (password.value) body.password = password.value;
+    const body = { scope: scope.value.trim(), perms };
+    if (!viaGateway) body.username = username.value.trim();
+    if (!viaGateway && password.value) body.password = password.value;
     return editing ? api('PUT', `/api/users/${u.id}`, body) : api('POST', '/api/users', body);
   }, 'wide');
   if (ok) {

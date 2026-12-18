@@ -115,6 +115,9 @@ impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        if let Some(h) = &state.header_auth {
+            return header_user(parts, state, h).map(AuthUser);
+        }
         let bearer = parts
             .headers
             .get(header::AUTHORIZATION)
@@ -143,6 +146,62 @@ impl FromRequestParts<AppState> for AuthUser {
             .map(AuthUser)
             .ok_or_else(AppError::unauthorized)
     }
+}
+
+/// The user named by the trusted header, created on first sight.
+fn header_user(parts: &Parts, state: &AppState, h: &crate::HeaderAuth) -> Result<User, AppError> {
+    let raw = parts.headers.get(&h.header).ok_or_else(AppError::unauthorized)?;
+    let name = std::str::from_utf8(raw.as_bytes())
+        .map_err(|_| AppError::bad_request("the user header is not valid UTF-8"))?
+        .trim();
+    if name.is_empty() {
+        return Err(AppError::unauthorized());
+    }
+    if name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(AppError::bad_request("invalid user name in the user header"));
+    }
+    // The gateway's own session cookie travels with cross-site requests, so
+    // changes still need the header a plain form or link cannot set.
+    let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+    if !safe && !parts.headers.contains_key(CSRF_HEADER) {
+        return Err(AppError::forbidden());
+    }
+    let find = |d: &crate::db::Data| d.users.iter().find(|u| u.header_user && u.username == name).cloned();
+    if let Some(u) = state.db.read(find) {
+        return Ok(u);
+    }
+    state.db.write(|d| {
+        if let Some(u) = find(d) {
+            return Ok(u); // created by a concurrent request
+        }
+        let scope = if h.perms.admin {
+            String::new()
+        } else {
+            let template = crate::paths::clean(&util::scope_from_template(&h.default_scope, name))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if h.default_scope.contains("{username}") {
+                d.unique_home(&template, |_| false)
+            } else {
+                template
+            }
+        };
+        let user = User {
+            id: d.next_user_id,
+            username: name.to_owned(),
+            password_hash: String::new(),
+            scope,
+            perms: h.perms.clone(),
+            session_epoch: 0,
+            oidc_sub: None,
+            oidc_home: None,
+            header_user: true,
+        };
+        d.next_user_id += 1;
+        d.users.push(user.clone());
+        tracing::info!("created user {name:?} from the {} header", h.header);
+        Ok::<_, AppError>(user)
+    })
 }
 
 #[cfg(test)]

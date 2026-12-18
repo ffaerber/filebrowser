@@ -370,23 +370,7 @@ impl Oidc {
         if let Some(s) = &id.scope {
             return s.clone();
         }
-        let safe: String = id
-            .username
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || "._@-".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe = if safe.chars().all(|c| c == '.') {
-            "_".to_owned()
-        } else {
-            safe
-        };
-        self.cfg.default_scope.replace("{username}", &safe)
+        crate::util::scope_from_template(&self.cfg.default_scope, &id.username)
     }
 }
 

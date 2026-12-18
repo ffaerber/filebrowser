@@ -1,13 +1,13 @@
 use std::{
     io::{BufRead, IsTerminal, Write},
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand};
 use filebrowser::{
-    Options, api, auth,
+    HeaderAuth, Options, api, auth,
     db::{Db, Perms},
     error,
     oidc::OidcConfig,
@@ -32,7 +32,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the web server (the default).
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Manage users.
     #[command(subcommand)]
     Users(UserCmd),
@@ -64,9 +64,46 @@ struct ServeArgs {
     /// Allow username/password sign-in [default: true, or false when OIDC is configured].
     #[arg(long, env = "FB_LOCAL_LOGIN")]
     local_login: Option<bool>,
+    /// Allow public share links. When false, existing links stop working too.
+    #[arg(long, env = "FB_SHARES", default_value_t = true, action = ArgAction::Set)]
+    shares: bool,
+
+    #[command(flatten)]
+    header: HeaderArgs,
 
     #[command(flatten)]
     oidc: OidcArgs,
+}
+
+/// Sign-in by a trusted header, for running behind a sign-in gateway.
+#[derive(Args, Clone)]
+#[command(next_help_heading = "Sign-in by a trusted header")]
+struct HeaderArgs {
+    /// Take the user's name from this request header, set by a sign-in
+    /// gateway in front, e.g. X-Forwarded-User. Turns off password sign-in
+    /// and needs a loopback --address.
+    #[arg(long, env = "FB_AUTH_HEADER")]
+    auth_header: Option<String>,
+    /// Permissions for users the first time they are seen: a comma-separated
+    /// list of write, delete, share and admin. Empty means read only.
+    #[arg(long, env = "FB_AUTH_HEADER_PERMS", default_value = "")]
+    auth_header_perms: String,
+}
+
+/// Parse "write,delete" style permission lists.
+fn parse_perms(s: &str) -> Result<Perms> {
+    let mut p = Perms::read_only();
+    for item in s.split(',').map(|i| i.trim().to_lowercase()).filter(|i| !i.is_empty()) {
+        match item.as_str() {
+            "read" | "none" => {}
+            "write" => p.write = true,
+            "delete" => p.delete = true,
+            "share" => p.share = true,
+            "admin" => p = Perms::all(),
+            other => bail!("unknown permission {other:?}: use write, delete, share or admin"),
+        }
+    }
+    Ok(p)
 }
 
 /// Sign-in through an OpenID Connect provider such as Keycloak. Enabled by
@@ -125,8 +162,26 @@ impl ServeArgs {
                     .unwrap_or_else(|| "users/{username}".into()),
             }),
         };
-        let local_login = self.local_login.unwrap_or(oidc.is_none());
-        if !local_login && oidc.is_none() {
+        let header_auth = match non_empty(&self.header.auth_header) {
+            None => None,
+            Some(name) => {
+                if oidc.is_some() {
+                    bail!("--auth-header cannot be combined with OIDC sign-in");
+                }
+                if self.local_login == Some(true) {
+                    bail!("--auth-header cannot be combined with --local-login true");
+                }
+                filebrowser::check_header_auth_address(&self.listen_ip()?)?;
+                Some(HeaderAuth {
+                    header: name.parse().with_context(|| format!("invalid header name {name:?}"))?,
+                    perms: parse_perms(&self.header.auth_header_perms)?,
+                    default_scope: non_empty(&Some(o.oidc_default_scope.clone()))
+                        .unwrap_or_else(|| "users/{username}".into()),
+                })
+            }
+        };
+        let local_login = header_auth.is_none() && self.local_login.unwrap_or(oidc.is_none());
+        if !local_login && oidc.is_none() && header_auth.is_none() {
             bail!("password sign-in is disabled and no OIDC issuer is configured: nobody could sign in");
         }
         Ok(Options {
@@ -134,7 +189,18 @@ impl ServeArgs {
             secure_cookie: self.secure_cookie,
             local_login,
             oidc,
+            header_auth,
+            shares: self.shares,
         })
+    }
+
+    fn listen_ip(&self) -> Result<IpAddr> {
+        let a = self.address.trim().trim_start_matches('[').trim_end_matches(']');
+        if a.eq_ignore_ascii_case("localhost") {
+            return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        }
+        a.parse()
+            .with_context(|| format!("invalid listen address {:?}", self.address))
     }
 }
 
@@ -177,7 +243,7 @@ async fn main() -> Result<()> {
     let db = Db::open(&cli.database)?;
     match cli.command {
         None => serve(db, cli.serve).await,
-        Some(Command::Serve(args)) => serve(db, args).await,
+        Some(Command::Serve(args)) => serve(db, *args).await,
         Some(Command::Users(cmd)) => users(db, cmd).await,
         Some(Command::Healthcheck { .. }) => unreachable!(),
     }
@@ -198,9 +264,15 @@ async fn serve(db: Db, args: ServeArgs) -> Result<()> {
             o.redirect_uri()
         );
     }
+    if let Some(h) = &state.header_auth {
+        tracing::info!("sign-in by the {} header from a gateway in front", h.header);
+    }
+    if !state.shares {
+        tracing::info!("public share links are off");
+    }
     if !state.local_login {
         tracing::info!("password sign-in is disabled");
-    } else if state.db.read(|d| !d.users.iter().any(|u| u.oidc_sub.is_none())) {
+    } else if state.db.read(|d| !d.users.iter().any(|u| u.is_local())) {
         let password = util::random_token(16);
         api::users::new_user(&state, "admin", &password, "", Perms::all())
             .await
@@ -211,10 +283,7 @@ async fn serve(db: Db, args: ServeArgs) -> Result<()> {
 
     let app = filebrowser::app(state.clone());
 
-    let addr: SocketAddr = format!("{}:{}", args.address, args.port)
-        .parse()
-        .or_else(|_| format!("[{}]:{}", args.address, args.port).parse())
-        .context("invalid listen address")?;
+    let addr = SocketAddr::new(args.listen_ip()?, args.port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
@@ -288,7 +357,7 @@ async fn users(db: Db, cmd: UserCmd) -> Result<()> {
                     .into_iter()
                     .filter_map(|(on, n)| on.then_some(n))
                     .collect();
-                    let source = if u.oidc_sub.is_some() { "oidc" } else { "local" };
+                    let source = u.source();
                     println!(
                         "{:<5} {:<24} {:<6} {:<24} {}",
                         u.id,
@@ -344,7 +413,7 @@ async fn users(db: Db, cmd: UserCmd) -> Result<()> {
                 let u = d
                     .users
                     .iter_mut()
-                    .find(|u| u.username == username && u.oidc_sub.is_none())
+                    .find(|u| u.username == username && u.is_local())
                     .ok_or_else(|| anyhow::anyhow!("no such local user"))?;
                 u.password_hash = hash;
                 u.session_epoch += 1;

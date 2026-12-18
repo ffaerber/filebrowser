@@ -4,3 +4,4 @@ filebrowser.json
 /files
 /data
 .env
+/.cargo-home

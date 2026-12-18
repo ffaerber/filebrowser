@@ -63,6 +63,27 @@ pub struct User {
     /// into someone else's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc_home: Option<String>,
+    /// Signed in by a trusted header set by a sign-in gateway in front
+    /// (`--auth-header`). Such users have no password.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub header_user: bool,
+}
+
+impl User {
+    /// A password user, managed here.
+    pub fn is_local(&self) -> bool {
+        self.oidc_sub.is_none() && !self.header_user
+    }
+    /// Where the account comes from: `local`, `oidc` or `header`.
+    pub fn source(&self) -> &'static str {
+        if self.oidc_sub.is_some() {
+            "oidc"
+        } else if self.header_user {
+            "header"
+        } else {
+            "local"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,14 +124,33 @@ impl Data {
     /// A local (password) user by name. OIDC users are not matched, so an
     /// identity-provider account can never be used to claim a local one.
     pub fn user_by_name(&self, name: &str) -> Option<&User> {
-        self.users.iter().find(|u| u.username == name && u.oidc_sub.is_none())
+        self.users.iter().find(|u| u.username == name && u.is_local())
     }
     /// A local user whose name differs from `name` only in letter case.
     pub fn local_name_taken(&self, name: &str) -> bool {
         let lower = name.to_lowercase();
         self.users
             .iter()
-            .any(|u| u.oidc_sub.is_none() && u.username.to_lowercase() == lower)
+            .any(|u| u.is_local() && u.username.to_lowercase() == lower)
+    }
+    /// `candidate`, or `candidate-2`, `-3`... so that no other account's
+    /// folder has the same name, ignoring case (case-insensitive disks).
+    /// `is_self` identifies the account the folder is for.
+    pub fn unique_home(&self, candidate: &str, is_self: impl Fn(&User) -> bool) -> String {
+        let taken = |c: &str| {
+            let c = c.to_lowercase();
+            self.users.iter().any(|u| {
+                !is_self(u)
+                    && (u.scope.to_lowercase() == c || u.oidc_home.as_deref().map(str::to_lowercase) == Some(c.clone()))
+            })
+        };
+        let mut out = candidate.to_owned();
+        let mut n = 2;
+        while taken(&out) {
+            out = format!("{candidate}-{n}");
+            n += 1;
+        }
+        out
     }
     pub fn user_by_sub(&self, sub: &str) -> Option<&User> {
         self.users.iter().find(|u| u.oidc_sub.as_deref() == Some(sub))

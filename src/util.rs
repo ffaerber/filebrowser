@@ -3,6 +3,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Cryptographically random alphanumeric string.
+/// Fill `{username}` in a folder template with a version of `username` that
+/// is safe as a single path component.
+pub fn scope_from_template(template: &str, username: &str) -> String {
+    let safe: String = username
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._@-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = if safe.chars().all(|c| c == '.') {
+        "_".to_owned()
+    } else {
+        safe
+    };
+    template.replace("{username}", &safe)
+}
+
 pub fn random_token(len: usize) -> String {
     let mut out = String::with_capacity(len);
     let mut buf = [0u8; 64];

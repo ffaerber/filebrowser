@@ -18,6 +18,9 @@ pub struct Inner {
     /// Whether username/password sign-in is allowed.
     pub local_login: bool,
     pub oidc: Option<Arc<crate::oidc::Oidc>>,
+    pub header_auth: Option<crate::HeaderAuth>,
+    /// Public share links are allowed.
+    pub shares: bool,
     /// Limits concurrent password hashing, which is deliberately expensive.
     pub hashing: tokio::sync::Semaphore,
 }

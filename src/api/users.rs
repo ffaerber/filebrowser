@@ -80,6 +80,7 @@ pub async fn new_user(st: &AppState, username: &str, password: &str, scope: &str
             session_epoch: 0,
             oidc_sub: None,
             oidc_home: None,
+            header_user: false,
         };
         d.next_user_id += 1;
         d.users.push(user.clone());
@@ -102,9 +103,18 @@ pub async fn update(
     Json(req): Json<UpdateReq>,
 ) -> AppResult<Json<PublicUser>> {
     require_admin(&me)?;
-    if st.db.read(|d| d.user(id).is_some_and(|u| u.oidc_sub.is_some())) {
+    let source = st
+        .db
+        .read(|d| d.user(id).map(|u| u.source()))
+        .ok_or_else(AppError::not_found)?;
+    if source == "oidc" {
         return Err(AppError::bad_request(
             "this user is managed by the identity provider; change their roles there",
+        ));
+    }
+    if source == "header" && (req.username.is_some() || req.password.as_deref().is_some_and(|p| !p.is_empty())) {
+        return Err(AppError::bad_request(
+            "this user signs in through the gateway; only folder and permissions can be changed",
         ));
     }
     if id == me.id && req.perms.as_ref().is_some_and(|p| !p.admin) {

@@ -47,6 +47,9 @@ against `SHA256SUMS`, unpack it and run:
 ./filebrowser --root /path/to/files
 ```
 
+The `*-linux-musl` archives hold a statically linked binary that runs on any
+Linux, also in images without a C library such as Alpine or distroless.
+
 Or build it from source with `cargo build --release` and run
 `./target/release/filebrowser`.
 
@@ -64,6 +67,9 @@ its random password is printed to the log. Change it from the user menu.
 | `--session-hours` | `FB_SESSION_HOURS` | `24` | Login lifetime |
 | `--secure-cookie` | `FB_SECURE_COOKIE` | off | Set when served over HTTPS |
 | `--local-login` | `FB_LOCAL_LOGIN` | on, off with OIDC | Allow username and password sign-in |
+| `--shares` | `FB_SHARES` | `true` | Allow public share links. With `false`, nobody can create one, links made before stop working (404), and the UI hides sharing |
+| `--auth-header` | `FB_AUTH_HEADER` | | Sign in by a header from a gateway in front, see [below](#behind-a-sign-in-gateway) |
+| `--auth-header-perms` | `FB_AUTH_HEADER_PERMS` | read only | Permissions of new header users: any of `write,delete,share,admin` |
 
 The OpenID Connect options are listed under
 [Single sign-on with Keycloak](#single-sign-on-with-keycloak).
@@ -194,6 +200,33 @@ they put the roles in a top-level `roles` claim.
 To keep a password account as a fallback, pass `--local-login true`. Accounts
 from Keycloak never match local accounts, even with the same username.
 
+## Behind a sign-in gateway
+
+When another program in front already signs people in, File Browser can take
+the user's name from a request header instead of having its own sign-in:
+
+```sh
+filebrowser --root /srv/media --address 127.0.0.1 \
+  --auth-header X-Forwarded-User --auth-header-perms write,delete
+```
+
+- Each request acts as the user named in the header. There is no sign-in
+  page, cookie or token; a request without the header gets 401.
+- A user seen for the first time is created with `--auth-header-perms` (read
+  only by default) and a folder from `--oidc-default-scope`, by default
+  `users/{username}`; with `admin` they get the whole root. Admins can
+  change folders and permissions afterwards on the Users page.
+- Anyone who can reach the port could name any user, so `--address` must be
+  a loopback address (`127.0.0.1` or `::1`); File Browser refuses to start
+  otherwise. The gateway must set the header itself and drop any copy sent
+  by the browser.
+- Password sign-in and OIDC are off in this mode, and cannot be combined with
+  it.
+- The CSRF check stays on: requests that change something must still carry
+  an `X-Requested-With` header, which the web app sends and a cross-site form
+  or link cannot. The gateway should pass that header through. This matters
+  because the gateway's own session cookie travels with cross-site requests.
+
 ## Security notes
 
 - Every path is normalised and checked against the user's folder after
@@ -309,7 +342,13 @@ Releases follow [Semantic Versioning](https://semver.org/) and are listed in
 
 `.github/workflows/release.yml` then checks that the tag matches
 `Cargo.toml` and the changelog, runs the tests, builds binaries for Linux
-(x86_64, ARM64) and macOS (Apple Silicon), and publishes a GitHub release
+(x86_64, ARM64; glibc and static musl) and macOS (Apple Silicon), and
+publishes a GitHub release
 with the changelog section as notes, the archives and `SHA256SUMS`. A tag
 with a suffix, such as `v1.0.0-rc.1`, becomes a pre-release. The CI
 workflow publishes the matching Docker image tags.
+
+## License
+
+[MIT](LICENSE). The vendored frontend libraries keep their own licenses, listed
+in [`frontend/vendor/README.md`](frontend/vendor/README.md).

@@ -61,30 +61,55 @@ jobs:
             os: ubuntu-22.04-arm
           - target: aarch64-apple-darwin
             os: macos-latest
+          # Statically linked: run on any Linux, including images without a
+          # C library. Built in Alpine, whose toolchain targets musl.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            alpine: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            alpine: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.alpine }}
         with:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.alpine }}
         with:
           key: ${{ matrix.target }}
 
       - name: Build
+        if: ${{ !matrix.alpine }}
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build (static, in Alpine)
+        if: ${{ matrix.alpine }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src" -w /src -e CARGO_HOME=/src/.cargo-home \
+            rust:1-alpine cargo build --release --locked --target "$TARGET"
 
       - name: Package
         id: package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           name="filebrowser-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/filebrowser" README.md CHANGELOG.md "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           "dist/${name}/filebrowser" --version
+          if [[ "$TARGET" == *-musl ]]; then
+            file "dist/${name}/filebrowser" | grep -q 'static' || { echo "not statically linked"; exit 1; }
+          fi
           echo "archive=dist/${name}.tar.gz" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7

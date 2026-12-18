@@ -5,6 +5,19 @@ All notable changes are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- Sign-in by a trusted header for running behind a sign-in gateway:
+  `--auth-header` and `--auth-header-perms`. Only allowed on a loopback
+  address ([#1](https://github.com/ffaerber/filebrowser/issues/1)).
+- `--shares false` turns public share links off, including links made before
+  ([#1](https://github.com/ffaerber/filebrowser/issues/1)).
+- Statically linked Linux binaries (`x86_64-unknown-linux-musl`,
+  `aarch64-unknown-linux-musl`) on the releases page.
+- MIT license.
+
+### Fixed
+- `--address localhost` is accepted (it was refused as an invalid address).
+
 ## [0.1.0] - 2026-12-18
 
 The first release: a self-hosted web file browser written in Rust, as a

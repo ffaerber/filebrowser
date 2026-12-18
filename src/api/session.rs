@@ -29,7 +29,7 @@ impl From<&User> for PublicUser {
             username: u.username.clone(),
             scope: u.scope.clone(),
             perms: u.perms.clone(),
-            source: if u.oidc_sub.is_some() { "oidc" } else { "local" },
+            source: u.source(),
         }
     }
 }
@@ -145,9 +145,9 @@ pub async fn change_password(
     AuthUser(user): AuthUser,
     Json(req): Json<ChangePasswordReq>,
 ) -> AppResult<StatusCode> {
-    if user.oidc_sub.is_some() {
+    if !user.is_local() {
         return Err(AppError::bad_request(
-            "your password is managed by the identity provider",
+            "your password is managed by your sign-in provider",
         ));
     }
     auth::check_new_password(&req.new)?;

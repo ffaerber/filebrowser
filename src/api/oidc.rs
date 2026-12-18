@@ -31,6 +31,10 @@ const CALLBACK_PATH: &str = "/api/auth/oidc";
 pub struct AuthConfig {
     pub local_login: bool,
     pub oidc: Option<OidcInfo>,
+    /// Signed in by a gateway in front: no sign-in or sign-out here.
+    pub header: bool,
+    /// Public share links are allowed.
+    pub shares: bool,
 }
 
 #[derive(Serialize)]
@@ -44,6 +48,8 @@ pub struct OidcInfo {
 pub async fn config(State(st): State<AppState>) -> Json<AuthConfig> {
     Json(AuthConfig {
         local_login: st.local_login,
+        header: st.header_auth.is_some(),
+        shares: st.shares,
         oidc: st.oidc.as_ref().map(|o| OidcInfo {
             name: o.cfg.name.clone(),
             account_url: o.account_url(),
@@ -170,23 +176,8 @@ fn upsert_user(st: &AppState, o: &crate::oidc::Oidc, id: &Identity, perms: Perms
         } else if perms.admin {
             String::new()
         } else if personal {
-            let h = existing_home.unwrap_or_else(|| {
-                let taken = |c: &str| {
-                    let c = c.to_lowercase();
-                    d.users.iter().any(|u| {
-                        u.oidc_sub.as_deref() != Some(id.sub.as_str())
-                            && (u.scope.to_lowercase() == c
-                                || u.oidc_home.as_deref().map(str::to_lowercase) == Some(c.clone()))
-                    })
-                };
-                let mut candidate = template.clone();
-                let mut n = 2;
-                while taken(&candidate) {
-                    candidate = format!("{template}-{n}");
-                    n += 1;
-                }
-                candidate
-            });
+            let h = existing_home
+                .unwrap_or_else(|| d.unique_home(&template, |u| u.oidc_sub.as_deref() == Some(id.sub.as_str())));
             home = Some(h.clone());
             h
         } else {
@@ -217,6 +208,7 @@ fn upsert_user(st: &AppState, o: &crate::oidc::Oidc, id: &Identity, perms: Perms
             session_epoch: 0,
             oidc_sub: Some(id.sub.clone()),
             oidc_home: home,
+            header_user: false,
         };
         d.next_user_id += 1;
         d.users.push(user.clone());
