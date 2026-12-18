@@ -1,0 +1,6 @@
+/target
+filebrowser.json
+.filebrowser.json.tmp
+/files
+/data
+.env

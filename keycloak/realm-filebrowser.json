@@ -1,0 +1,72 @@
+{
+  "realm": "filebrowser",
+  "displayName": "File Browser",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "loginWithEmailAllowed": true,
+  "bruteForceProtected": true,
+  "failureFactor": 10,
+  "roles": {
+    "client": {
+      "filebrowser": [
+        { "name": "user", "description": "Sign in, browse and download" },
+        { "name": "write", "description": "Upload, create, edit, rename, move and copy" },
+        { "name": "delete", "description": "Delete files and folders" },
+        { "name": "share", "description": "Create public share links" },
+        { "name": "admin", "description": "Everything, plus the users and shares overview" }
+      ]
+    }
+  },
+  "groups": [
+    { "name": "filebrowser-admins", "path": "/filebrowser-admins", "clientRoles": { "filebrowser": ["admin"] } },
+    { "name": "filebrowser-editors", "path": "/filebrowser-editors", "clientRoles": { "filebrowser": ["user", "write", "delete", "share"] } },
+    { "name": "filebrowser-viewers", "path": "/filebrowser-viewers", "clientRoles": { "filebrowser": ["user"] } }
+  ],
+  "clients": [
+    {
+      "clientId": "filebrowser",
+      "name": "File Browser",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${FB_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "${FB_PUBLIC_URL}",
+      "baseUrl": "/",
+      "redirectUris": ["${FB_PUBLIC_URL}/api/auth/oidc/callback"],
+      "webOrigins": ["${FB_PUBLIC_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${FB_PUBLIC_URL}/"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Admin",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "${KC_DEMO_ADMIN_PASSWORD}", "temporary": false }],
+      "groups": ["/filebrowser-admins"]
+    },
+    {
+      "username": "bob",
+      "email": "bob@example.com",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Viewer",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "${KC_DEMO_VIEWER_PASSWORD}", "temporary": false }],
+      "groups": ["/filebrowser-viewers"]
+    }
+  ]
+}
