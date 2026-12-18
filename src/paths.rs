@@ -43,13 +43,64 @@ pub fn resolve(base: &Path, rel: &str) -> AppResult<PathBuf> {
                 }
                 break;
             }
-            Err(_) => match probe.parent() {
-                Some(p) => probe = p,
-                None => return Err(AppError::forbidden()),
-            },
+            Err(_) => {
+                // A symlink that does not resolve (dangling, or a loop) could
+                // be written through to anywhere: refuse it.
+                if probe.symlink_metadata().is_ok() {
+                    return Err(AppError::forbidden());
+                }
+                match probe.parent() {
+                    Some(p) => probe = p,
+                    None => return Err(AppError::forbidden()),
+                }
+            }
         }
     }
     Ok(path)
+}
+
+/// Like [`resolve`], but the last component is not followed: for operations
+/// on a directory entry itself (delete, rename), which never touch a
+/// symlink's target. Only the containing directory must be inside `base`.
+pub fn resolve_entry(base: &Path, rel: &str) -> AppResult<PathBuf> {
+    let clean_rel = clean(rel)?;
+    let Some(name) = clean_rel.file_name() else {
+        return Ok(base.to_path_buf());
+    };
+    let parent = clean_rel
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = resolve(base, &parent)?;
+    Ok(dir.join(name))
+}
+
+/// The real location of an entry without following its last component, so
+/// paths through symlinked folders can be compared. Parts that do not exist
+/// yet are appended to the real location of the closest existing ancestor.
+pub fn real_entry(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let mut rest = vec![name.to_os_string()];
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if let Ok(real) = d.canonicalize() {
+            return rest.iter().rev().fold(real, |acc, c| acc.join(c));
+        }
+        match d.file_name() {
+            Some(n) => rest.push(n.to_os_string()),
+            None => break,
+        }
+        dir = d.parent();
+    }
+    path.to_path_buf()
+}
+
+/// A name safe to use inside a zip archive: no backslashes, which Windows
+/// tools treat as separators (`..\\..\\x` would escape the extraction folder).
+pub fn zip_name(name: &str) -> String {
+    name.replace('\\', "_")
 }
 
 /// Path of `abs` relative to `base`, with `/` separators, for API output.
@@ -100,5 +151,32 @@ mod tests {
             assert!(resolve(&base, "escape").is_err());
             assert!(resolve(&base, "escape/new.txt").is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_blocks_dangling_symlinks() {
+        let outside = tempfile::tempdir().unwrap();
+        let base_dir = tempfile::tempdir().unwrap();
+        let base = base_dir.path().canonicalize().unwrap();
+        // Points at a file that does not exist yet, outside the base.
+        std::os::unix::fs::symlink(outside.path().join("new.txt"), base.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("newdir"), base.join("dangling-dir")).unwrap();
+        std::os::unix::fs::symlink(base.join("loop"), base.join("loop")).unwrap();
+        assert!(resolve(&base, "dangling").is_err());
+        assert!(resolve(&base, "dangling-dir/x").is_err());
+        assert!(resolve(&base, "loop").is_err());
+        // The link itself can still be deleted or renamed.
+        assert_eq!(resolve_entry(&base, "dangling").unwrap(), base.join("dangling"));
+        assert_eq!(resolve_entry(&base, "/a/../dangling").unwrap(), base.join("dangling"));
+        assert!(resolve_entry(&base, "dangling-dir/x").is_err());
+        assert!(resolve_entry(&base, "../x").is_err());
+        assert_eq!(resolve_entry(&base, "").unwrap(), base);
+    }
+
+    #[test]
+    fn zip_names_have_no_backslashes() {
+        assert_eq!(zip_name("..\\..\\evil.bat"), ".._.._evil.bat");
+        assert_eq!(zip_name("a/b.txt"), "a/b.txt");
     }
 }

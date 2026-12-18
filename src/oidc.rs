@@ -72,7 +72,7 @@ struct Pending {
 }
 
 /// Who signed in, from verified tokens.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Identity {
     pub sub: String,
     pub username: String,
@@ -361,6 +361,11 @@ impl Oidc {
     }
 
     /// The folder a user is confined to, from their token or the default.
+    /// Whether the default scope gives each user a folder of their own.
+    pub fn personal_folders(&self) -> bool {
+        self.cfg.default_scope.contains("{username}")
+    }
+
     pub fn scope_for(&self, id: &Identity) -> String {
         if let Some(s) = &id.scope {
             return s.clone();

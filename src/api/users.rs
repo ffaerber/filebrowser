@@ -66,7 +66,9 @@ pub async fn new_user(st: &AppState, username: &str, password: &str, scope: &str
     let pw = password.to_owned();
     let hash = tokio::task::spawn_blocking(move || auth::hash_password(&pw)).await??;
     st.db.write(|d| {
-        if d.user_by_name(&username).is_some() {
+        // Names differing only in case are refused too: they are easily
+        // mistaken for each other, and so are folders named after them.
+        if d.local_name_taken(&username) {
             return Err(AppError::conflict("username already taken"));
         }
         let user = User {
@@ -77,6 +79,7 @@ pub async fn new_user(st: &AppState, username: &str, password: &str, scope: &str
             perms,
             session_epoch: 0,
             oidc_sub: None,
+            oidc_home: None,
         };
         d.next_user_id += 1;
         d.users.push(user.clone());

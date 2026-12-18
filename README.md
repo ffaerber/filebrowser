@@ -11,7 +11,24 @@ It is a from-scratch alternative to
 - Browse, sort and search folders.
 - Upload files and whole folders, by button or drag and drop, with progress.
   Uploads stream to disk, so there is no size limit.
-- Preview images, video, audio and PDFs; view and edit text files.
+- Preview images and PDFs.
+- Play video and audio with a full player: seeking, volume, speed, repeat,
+  picture-in-picture, fullscreen and keyboard shortcuts (press `?`). The
+  other files of the folder form a playlist and play one after another.
+  Subtitles next to a video (`Film.srt`, `Film.en.srt`, `Film.de.vtt`) load
+  automatically. Audio shows its title, artist, album and cover from MP3,
+  FLAC, Ogg and Opus tags, or a `cover.jpg` in the folder. Long files resume
+  where you stopped, and the system's media keys work. What plays depends on
+  the browser; anything it can't play offers a download instead.
+- View Markdown rendered, and edit it with a side-by-side live preview.
+  Relative links and images work, and remote images are never loaded.
+- View and edit rich text documents (`.rtf`) from TextEdit, Word or
+  LibreOffice, with bold, italic, underline, strikethrough, sizes, colours,
+  alignment and lists. Apple `.rtfd` bundles open as documents too, with their
+  pictures. Before saving over content the editor can't keep, such as
+  headers, footnotes or embedded objects, it asks first.
+- View code and text with line numbers, and edit it in place. Press `E` to
+  edit and `Ctrl+S` to save.
 - Create, rename, move, copy and delete files and folders.
 - Download a file, a folder, or a selection as a streamed zip.
 - Share links for a file or folder, optionally expiring. No login is needed to open them.
@@ -22,10 +39,16 @@ It is a from-scratch alternative to
 
 ## Quick start
 
+Download the archive for your system from the
+[releases page](https://github.com/ffaerber/filebrowser/releases), check it
+against `SHA256SUMS`, unpack it and run:
+
 ```sh
-cargo build --release
-./target/release/filebrowser --root /path/to/files
+./filebrowser --root /path/to/files
 ```
+
+Or build it from source with `cargo build --release` and run
+`./target/release/filebrowser`.
 
 Open <http://127.0.0.1:8080>. On first start an `admin` user is created and
 its random password is printed to the log. Change it from the user menu.
@@ -67,8 +90,12 @@ A user's scope is a folder relative to `--root`. It is created if missing.
 Images are published to GitHub Container Registry by CI:
 
 ```sh
-docker run -p 8080:8080 -v /path/to/files:/srv -v fb-data:/data ghcr.io/ffaerber/filebrowser:latest
+docker run -p 8080:8080 -v /path/to/files:/srv -v fb-data:/data ghcr.io/ffaerber/filebrowser:0.1
 ```
+
+Each release is tagged `MAJOR.MINOR.PATCH` and `MAJOR.MINOR` (follows patch
+releases). `latest` follows the `main` branch, and `sha-<commit>` names one
+build exactly.
 
 Or build it yourself with `docker build -t filebrowser .`.
 
@@ -123,10 +150,15 @@ file sets 8.
 
 ### Folders
 
-By default everyone sees the whole served folder. To give each person their
-own folder, set `FB_OIDC_DEFAULT_SCOPE=users/{username}`. A
-`filebrowser_scope` claim in the token overrides this for a user. In Keycloak
-that is a user attribute plus a "User Attribute" mapper on the client.
+Administrators see the whole served folder. Everyone else gets a folder of
+their own, `users/{username}`, chosen at their first sign-in and kept for
+good: renaming someone in Keycloak doesn't move them, and a new account that
+takes an old name, or one differing only in case or punctuation, gets a
+different folder (`users/alice-2`). Set `FB_OIDC_DEFAULT_SCOPE` to another
+template, to one shared folder such as `team`, or to `/` for the whole folder.
+A `filebrowser_scope` claim in the token overrides this for a user. In
+Keycloak that is a user attribute plus a "User Attribute" mapper on the
+client.
 
 ### Using an existing Keycloak
 
@@ -152,7 +184,7 @@ filebrowser --root /srv \
 | `--oidc-client-secret` | `FB_OIDC_CLIENT_SECRET` | | |
 | `--oidc-discovery-url` | `FB_OIDC_DISCOVERY_URL` | the issuer | Fetch metadata from an internal URL instead |
 | `--oidc-name` | `FB_OIDC_NAME` | `Keycloak` | Sign-in button label |
-| `--oidc-default-scope` | `FB_OIDC_DEFAULT_SCOPE` | empty | Folder per user; `{username}` is replaced |
+| `--oidc-default-scope` | `FB_OIDC_DEFAULT_SCOPE` | `users/{username}` | Folder for non-admins; `{username}` gives each their own, `/` is everything |
 | `--oidc-scope-claim` | `FB_OIDC_SCOPE_CLAIM` | `filebrowser_scope` | Claim that overrides the folder |
 
 Use the discovery URL when the server reaches Keycloak by a different address
@@ -165,23 +197,37 @@ from Keycloak never match local accounts, even with the same username.
 ## Security notes
 
 - Every path is normalised and checked against the user's folder after
-  resolving symlinks. Symlinks that point outside it cannot be followed, and
-  they are left out of zips and copies.
+  resolving symlinks. Symlinks that point outside it, or nowhere, cannot be
+  followed, and they are left out of zips and copies. Deleting or renaming a
+  symlink acts on the link only. Listings don't reveal anything about where
+  a symlink points outside the folder.
+- Zip downloads replace backslashes in names, so a file named `..\x` can't
+  escape when unzipped on Windows. Named pipes and devices are never read.
 - Single sign-on uses the authorization code flow with PKCE, a state cookie
   bound to the browser and a nonce. ID tokens are checked for signature,
   issuer, audience and expiry against the provider's published keys.
-- Passwords are hashed with Argon2id. Sessions are HS256 JWTs in an
-  `HttpOnly`, `SameSite=Strict` cookie. Changing a password ends all of that
-  user's sessions.
+- Passwords are hashed with Argon2id, at most a few at a time, and longer
+  than 1024 bytes are refused before hashing. Unknown usernames take as long
+  to reject as wrong passwords. Sessions are HS256 JWTs in an `HttpOnly`,
+  `SameSite=Strict` cookie. Signing out revokes that session's token on the
+  server; changing a password or permissions ends all of the user's sessions.
+- Share links point at a fixed place on disk. Deleting or replacing the file
+  ends them, renaming it takes them along, and they stop working when the
+  file is no longer in the owner's folder or the owner loses the right to
+  share.
+- Usernames are unique regardless of case.
 - State-changing requests made with the cookie must carry an
   `X-Requested-With` header, which blocks cross-site request forgery.
   API clients can send `Authorization: Bearer <token>` instead; the token is
   returned by `POST /api/login`.
 - Downloaded files are served with a sandboxing Content-Security-Policy, so an
   uploaded HTML or SVG file cannot run script with the app's privileges.
-- There is no TLS and no login rate limiting built in. Put it behind a
-  reverse proxy such as Caddy or nginx for public deployments, and pass
-  `--secure-cookie`.
+- There is no TLS and no per-client login rate limiting built in. Put it
+  behind a reverse proxy such as Caddy or nginx for public deployments, and
+  pass `--secure-cookie`. With single sign-on, Keycloak's brute-force
+  detection (on in the bundled realm) covers sign-in.
+- `tests/security.rs` holds a regression test for each kind of problem
+  reported against the original File Browser.
 
 ## API
 
@@ -227,7 +273,13 @@ misdirected and replayed sign-ins.
 The smoke test starts a built image and checks it end to end.
 
 The frontend is plain HTML, CSS and JavaScript in `frontend/`, with no build
-step. It is embedded into the binary at compile time.
+step. It is embedded into the binary at compile time. Markdown rendering uses
+[marked](https://github.com/markedjs/marked) and
+[DOMPurify](https://github.com/cure53/DOMPurify), vendored in
+`frontend/vendor/` and loaded only when a Markdown file is opened. The RTF
+reader and writer is `frontend/rtf.js`, and the media player
+`frontend/player.js`; both are loaded on first use. Its tests
+run with `node --test tests/frontend/*.test.js`.
 
 ## CI
 
@@ -239,3 +291,25 @@ step. It is embedded into the binary at compile time.
    using the workflow's own `GITHUB_TOKEN`.
 
 The image is built for `linux/amd64` only.
+
+## Releases
+
+Releases follow [Semantic Versioning](https://semver.org/) and are listed in
+[`CHANGELOG.md`](CHANGELOG.md). To make one:
+
+1. Move the changes under `## [Unreleased]` in `CHANGELOG.md` to a new
+   `## [X.Y.Z] - date` section, and set `version = "X.Y.Z"` in `Cargo.toml`.
+2. Run `cargo check` to update `Cargo.lock`, commit, and push to `main`.
+3. Tag the commit and push the tag:
+
+   ```sh
+   git tag -a vX.Y.Z -m "File Browser vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+`.github/workflows/release.yml` then checks that the tag matches
+`Cargo.toml` and the changelog, runs the tests, builds binaries for Linux
+(x86_64, ARM64) and macOS (Apple Silicon), and publishes a GitHub release
+with the changelog section as notes, the archives and `SHA256SUMS`. A tag
+with a suffix, such as `v1.0.0-rc.1`, becomes a pre-release. The CI
+workflow publishes the matching Docker image tags.

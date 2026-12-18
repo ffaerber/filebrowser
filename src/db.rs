@@ -58,14 +58,23 @@ pub struct User {
     /// no password and are managed by the identity provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc_sub: Option<String>,
+    /// Personal folder given to an OIDC user the first time they needed one.
+    /// Kept for good, so a renamed or recycled username never moves a user
+    /// into someone else's files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc_home: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Share {
     pub id: String,
     pub user_id: u64,
-    /// Path relative to the owning user's scope.
+    /// Path relative to the owning user's scope, for display.
     pub path: String,
+    /// Real location of the shared entry, relative to the server root. Links
+    /// resolve this, so changing the owner's scope never retargets them.
+    #[serde(default)]
+    pub target: String,
     pub created: u64,
     pub expires: Option<u64>,
 }
@@ -76,6 +85,15 @@ pub struct Data {
     pub next_user_id: u64,
     pub users: Vec<User>,
     pub shares: Vec<Share>,
+    /// Session tokens ended by signing out, kept until they expire.
+    #[serde(default)]
+    pub revoked: Vec<Revoked>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Revoked {
+    pub jti: String,
+    pub exp: u64,
 }
 
 impl Data {
@@ -86,6 +104,13 @@ impl Data {
     /// identity-provider account can never be used to claim a local one.
     pub fn user_by_name(&self, name: &str) -> Option<&User> {
         self.users.iter().find(|u| u.username == name && u.oidc_sub.is_none())
+    }
+    /// A local user whose name differs from `name` only in letter case.
+    pub fn local_name_taken(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        self.users
+            .iter()
+            .any(|u| u.oidc_sub.is_none() && u.username.to_lowercase() == lower)
     }
     pub fn user_by_sub(&self, sub: &str) -> Option<&User> {
         self.users.iter().find(|u| u.oidc_sub.as_deref() == Some(sub))

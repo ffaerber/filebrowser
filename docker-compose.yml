@@ -39,9 +39,10 @@ services:
       FB_OIDC_DISCOVERY_URL: http://keycloak:8080/realms/filebrowser
       FB_OIDC_CLIENT_ID: filebrowser
       FB_OIDC_CLIENT_SECRET: ${FB_OIDC_CLIENT_SECRET:?set FB_OIDC_CLIENT_SECRET in .env}
-      # Folder for each user, unless their token has a filebrowser_scope claim.
-      # Empty serves everyone the whole folder; try "users/{username}".
-      FB_OIDC_DEFAULT_SCOPE: ""
+      # Folder for each non-admin user, unless their token has a
+      # filebrowser_scope claim. Admins see everything. "/" gives everyone
+      # the whole folder.
+      FB_OIDC_DEFAULT_SCOPE: "users/{username}"
       # Sessions are checked against Keycloak only at sign-in, so keep them short.
       FB_SESSION_HOURS: "8"
       # Set to "true" once the app is behind an HTTPS reverse proxy.

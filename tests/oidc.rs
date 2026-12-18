@@ -587,3 +587,38 @@ async fn unreachable_provider_gives_a_friendly_error() {
     let loc = resp.headers()[header::LOCATION].to_str().unwrap();
     assert!(loc.contains("login_error=Keycloak+is+not+reachable"), "{loc}");
 }
+
+/// GHSA-6759-996p-gpj6, GHSA-j7jh-37pf-mf8h, GHSA-576v-w77m-gr84,
+/// GHSA-7rc3-g7h6-22m7: personal folders are never shared between accounts
+/// (names differing in case or punctuation, renamed or recycled names), and
+/// only administrators get the whole root by default.
+#[tokio::test]
+async fn personal_folders_are_unique_and_stable() {
+    let env = Env::with(|o| o.oidc.as_mut().unwrap().default_scope = "home/{username}".into()).await;
+    let env = &env;
+    let scope = |token: String| async move { env.get("/api/me", Some(&token)).await.json()["scope"].clone() };
+
+    assert_eq!(scope(env.sign_in("Alice", &["write"]).await).await, "home/Alice");
+    assert_eq!(scope(env.sign_in("alice", &["write"]).await).await, "home/alice-2");
+    assert_eq!(scope(env.sign_in("a b", &["user"]).await).await, "home/a_b");
+    assert_eq!(scope(env.sign_in("a_b", &["user"]).await).await, "home/a_b-2");
+
+    // Alice is renamed in the identity provider: she keeps her folder...
+    let r = env
+        .sign_in_with("x", &["write"], |g, _| {
+            g.sub = "sub-Alice".into();
+            g.username = "alice.smith".into();
+        })
+        .await;
+    assert_eq!(scope(r.cookie("fb_token").unwrap()).await, "home/Alice");
+    // ...and a new account that takes the old name does not get it.
+    let r = env
+        .sign_in_with("x", &["write"], |g, _| {
+            g.sub = "sub-newcomer".into();
+            g.username = "Alice".into();
+        })
+        .await;
+    assert_eq!(scope(r.cookie("fb_token").unwrap()).await, "home/Alice-3");
+
+    assert_eq!(scope(env.sign_in("root", &["admin"]).await).await, "");
+}

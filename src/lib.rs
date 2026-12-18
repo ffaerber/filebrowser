@@ -51,14 +51,17 @@ pub fn make_state(db: Db, root: &Path, opts: Options) -> Result<AppState> {
     if !root.is_dir() {
         bail!("{} is not a directory", root.display());
     }
-    Ok(AppState(Arc::new(Inner {
+    let state = AppState(Arc::new(Inner {
         db,
         root,
         token_ttl_secs: opts.session_hours.max(1) * 3600,
         secure_cookie: opts.secure_cookie,
         local_login: opts.local_login,
         oidc: opts.oidc.map(oidc::Oidc::new).transpose()?.map(Arc::new),
-    })))
+        hashing: tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).min(8)),
+    }));
+    api::shares::migrate(&state)?;
+    Ok(state)
 }
 
 /// The complete HTTP application: JSON API under `/api`, web UI elsewhere.

@@ -17,7 +17,7 @@ const MAX_JSON_BODY: usize = 64 * 1024 * 1024;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(|| async { "ok" }))
-        .route("/login", post(session::login))
+        .route("/login", post(session::login).layer(DefaultBodyLimit::max(16 * 1024)))
         .route("/auth/config", get(oidc::config))
         .route("/auth/oidc/login", get(oidc::login))
         .route("/auth/oidc/callback", get(oidc::callback))

@@ -97,9 +97,9 @@ struct OidcArgs {
     /// Token claim that sets a user's folder, if present.
     #[arg(long, env = "FB_OIDC_SCOPE_CLAIM", default_value = "filebrowser_scope")]
     oidc_scope_claim: String,
-    /// Folder for users without that claim; {username} is replaced. Empty
-    /// means the whole served root.
-    #[arg(long, env = "FB_OIDC_DEFAULT_SCOPE", default_value = "")]
+    /// Folder for non-admin users without that claim; {username} gives each
+    /// user their own. Use "/" to give everyone the whole served root.
+    #[arg(long, env = "FB_OIDC_DEFAULT_SCOPE", default_value = "users/{username}")]
     oidc_default_scope: String,
 }
 
@@ -121,7 +121,8 @@ impl ServeArgs {
                 public_url: non_empty(&o.public_url).context("--public-url is required when OIDC is enabled")?,
                 name: o.oidc_name.clone(),
                 scope_claim: o.oidc_scope_claim.clone(),
-                default_scope: o.oidc_default_scope.clone(),
+                default_scope: non_empty(&Some(o.oidc_default_scope.clone()))
+                    .unwrap_or_else(|| "users/{username}".into()),
             }),
         };
         let local_login = self.local_login.unwrap_or(oidc.is_none());

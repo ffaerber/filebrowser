@@ -59,12 +59,17 @@ pub async fn login(
     if !st.local_login {
         return Err(AppError::new(StatusCode::FORBIDDEN, "password sign-in is disabled"));
     }
+    if req.password.len() > auth::MAX_PASSWORD_BYTES || req.username.len() > 256 {
+        return Err(AppError::new(StatusCode::UNAUTHORIZED, "invalid username or password"));
+    }
     let user = st.db.read(|d| d.user_by_name(&req.username).cloned());
     let hash = user
         .as_ref()
         .map(|u| u.password_hash.clone())
         .unwrap_or_else(|| DUMMY_HASH.clone());
+    let permit = st.hashing.acquire().await.map_err(AppError::internal)?;
     let ok = tokio::task::spawn_blocking(move || auth::verify_password(&req.password, &hash)).await?;
+    drop(permit);
     let user = match (ok, user) {
         (true, Some(u)) => u,
         _ => {
@@ -99,7 +104,22 @@ pub struct LogoutResp {
     pub redirect: Option<String>,
 }
 
-pub async fn logout(State(st): State<AppState>, jar: CookieJar) -> (CookieJar, Json<LogoutResp>) {
+pub async fn logout(
+    State(st): State<AppState>,
+    jar: CookieJar,
+    headers: axum::http::HeaderMap,
+) -> AppResult<(CookieJar, Json<LogoutResp>)> {
+    // A cross-site page must not be able to sign people out.
+    if jar.get(auth::COOKIE).is_some() && !headers.contains_key(auth::CSRF_HEADER) {
+        return Err(AppError::forbidden());
+    }
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    for token in [jar.get(auth::COOKIE).map(|c| c.value()), bearer].into_iter().flatten() {
+        auth::revoke(&st, token)?;
+    }
     let redirect = match (&st.oidc, jar.get(super::oidc::ID_TOKEN_COOKIE)) {
         (Some(o), Some(id_token)) => o.logout_url(Some(id_token.value())).await,
         _ => None,
@@ -107,7 +127,7 @@ pub async fn logout(State(st): State<AppState>, jar: CookieJar) -> (CookieJar, J
     let jar = jar
         .remove(Cookie::build(auth::COOKIE).path("/"))
         .remove(Cookie::build(super::oidc::ID_TOKEN_COOKIE).path("/api"));
-    (jar, Json(LogoutResp { redirect }))
+    Ok((jar, Json(LogoutResp { redirect })))
 }
 
 pub async fn me(AuthUser(user): AuthUser) -> Json<PublicUser> {
@@ -133,6 +153,10 @@ pub async fn change_password(
     auth::check_new_password(&req.new)?;
     let hash = user.password_hash.clone();
     let current = req.current;
+    if current.len() > auth::MAX_PASSWORD_BYTES {
+        return Err(AppError::bad_request("current password is wrong"));
+    }
+    let _permit = st.hashing.acquire().await.map_err(AppError::internal)?;
     if !tokio::task::spawn_blocking(move || auth::verify_password(&current, &hash)).await? {
         return Err(AppError::bad_request("current password is wrong"));
     }

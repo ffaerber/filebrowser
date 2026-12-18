@@ -38,6 +38,7 @@ const ICONS = {
   video: 'M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z',
   audio: 'M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z',
   pdf: 'M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8.5 7.5c0 .83-.67 1.5-1.5 1.5H9v2H7.5V7H10c.83 0 1.5.67 1.5 1.5v1zm5 2c0 .83-.67 1.5-1.5 1.5h-2.5V7H15c.83 0 1.5.67 1.5 1.5v3zm4-3H19v1h1.5V11H19v2h-1.5V7h3v1.5zM9 9.5h1v-1H9v1zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm10 5.5h1v-3h-1v3z',
+  rtf: 'M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM7 12h10v1.5H7V12zm0 3h10v1.5H7V15zm0 3h6v1.5H7V18zm6-9V3.5L18.5 9H13z',
   archive: 'M20.54 5.23l-1.39-1.68C18.88 3.21 18.47 3 18 3H6c-.47 0-.88.21-1.16.55L3.46 5.23C3.17 5.57 3 6.02 3 6.5V19c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6.5c0-.48-.17-.93-.46-1.27zM12 17.5L6.5 12H10v-2h4v2h3.5L12 17.5zM5.12 5l.81-1h12l.94 1H5.12z',
 };
 
@@ -47,7 +48,7 @@ function icon(name) {
   svg.setAttribute('class', `icon icon-${name}`);
   svg.setAttribute('aria-hidden', 'true');
   const p = document.createElementNS(SVG_NS, 'path');
-  p.setAttribute('d', ICONS[name] || ICONS.file);
+  p.setAttribute('d', ICONS[name] || (name === 'rtfd' ? ICONS.rtf : ICONS.file));
   svg.append(p);
   return svg;
 }
@@ -74,7 +75,7 @@ function pathFromHash() {
   }
 }
 
-const TEXT_MIME = /^(text\/|application\/(json|ld\+json|javascript|xml|x-sh|x-csh|yaml|x-yaml|toml|x-toml|sql|x-httpd-php|x-perl|x-python|typescript|x-tex|rtf))/;
+const TEXT_MIME = /^(text\/|application\/(json|ld\+json|javascript|xml|x-sh|x-csh|yaml|x-yaml|toml|x-toml|sql|x-httpd-php|x-perl|x-python|typescript|x-tex))/;
 const TEXT_EXT = /\.(md|markdown|txt|log|ini|conf|cfg|env|rs|go|py|rb|ts|tsx|jsx|vue|svelte|c|h|cpp|hpp|cc|java|kt|kts|swift|cs|php|lua|pl|sh|bash|zsh|fish|ps1|bat|yml|yaml|toml|json|jsonc|xml|html?|css|scss|sass|less|sql|gitignore|dockerignore|editorconfig|csv|tsv|tex|properties|gradle|lock|nix|tf|hcl|graphql|proto|service|desktop)$/i;
 
 function isText(e) {
@@ -85,9 +86,14 @@ function isText(e) {
   return m === 'application/octet-stream' && !e.name.includes('.') && e.size < 1 << 20;
 }
 
+const isRtfd = (e) => e.is_dir && /\.rtfd$/i.test(e.name);
+/** Folders open as folders, except Apple .rtfd bundles, which open as documents. */
+const opensAsFolder = (e) => e.is_dir && !isRtfd(e);
+
 function kindOf(e) {
-  if (e.is_dir) return 'folder';
+  if (e.is_dir) return isRtfd(e) ? 'rtfd' : 'folder';
   const m = e.mime || '';
+  if (/\.rtf$/i.test(e.name) || m === 'application/rtf' || m === 'text/rtf') return 'rtf';
   if (m.startsWith('image/')) return 'image';
   if (m.startsWith('video/')) return 'video';
   if (m.startsWith('audio/')) return 'audio';
@@ -268,6 +274,7 @@ const appCtx = {
   text: (path) => api('GET', '/api/files/content?' + qs({ path }), undefined, { text: true }),
   save: (path, text) => api('PUT', '/api/files/content?' + qs({ path }), text),
   canEdit: () => S.user.perms.write,
+  openLink: (path) => navigate(path),
 };
 
 /* ================================================================== login */
@@ -500,8 +507,8 @@ function fileRow(e) {
   h('td', { class: 'name' }, h('div', { class: 'name-cell' },
     icon(kindOf(e)),
     h('a', {
-      href: e.is_dir ? hashFor(e.path) : '#',
-      onclick: (ev) => { if (!e.is_dir) { ev.preventDefault(); openEntry(e); } },
+      href: opensAsFolder(e) ? hashFor(e.path) : '#',
+      onclick: (ev) => { if (!opensAsFolder(e)) { ev.preventDefault(); openEntry(e); } },
     }, e.name),
     S.search && parentPath(e.path) ? h('span', { class: 'dim' }, `in /${parentPath(e.path)}`) : null,
     e.is_symlink ? h('span', { class: 'badge' }, 'link') : null)),
@@ -510,7 +517,7 @@ function fileRow(e) {
 }
 
 function openEntry(e) {
-  if (e.is_dir) navigate(e.path);
+  if (opensAsFolder(e)) navigate(e.path);
   else openPreview(e, appCtx, currentEntries);
 }
 
@@ -769,20 +776,156 @@ function closePreview() {
   if (activePreview) activePreview.destroy();
 }
 
+/* ============================================================== markdown */
+
+const MD_EXT = /\.(md|markdown|mdown|mkd|mkdn)$/i;
+const isMarkdown = (e) => MD_EXT.test(e.name) || e.mime === 'text/markdown';
+
+const scriptLoads = new Map();
+
+/** Load scripts once, on first use. */
+function loadScripts(srcs, what) {
+  const key = srcs.join(' ');
+  if (!scriptLoads.has(key)) {
+    const p = Promise.all(srcs.map((src) => new Promise((resolve, reject) => {
+      document.head.append(h('script', { src, onload: resolve, onerror: () => reject(new Error(`Could not load the ${what}.`)) }));
+    }))).catch((e) => { scriptLoads.delete(key); throw e; });
+    scriptLoads.set(key, p);
+  }
+  return scriptLoads.get(key);
+}
+const loadMarkdown = () => loadScripts(['/vendor/purify.min.js', '/vendor/marked.umd.js'], 'Markdown renderer');
+const loadRtf = () => loadScripts(['/rtf.js'], 'RTF reader');
+const loadPlayer = () => loadScripts(['/player.js'], 'media player');
+
+/** Resolve a link in a document against its folder. Null if it leaves the root. */
+function resolveRelative(baseDir, href) {
+  let p;
+  try { p = decodeURIComponent(href.split(/[?#]/)[0]); } catch { return null; }
+  if (!p) return null;
+  const parts = p.startsWith('/') ? [] : baseDir.split('/').filter(Boolean);
+  for (const seg of p.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(seg);
+  }
+  return parts.join('/');
+}
+
+const HAS_SCHEME = /^([a-z][a-z0-9+.-]*:|\/\/)/i;
+
 /**
- * Full-screen viewer. `ctx` supplies URLs and text access; `siblings()` the
- * list to step through with the arrow keys.
+ * Render Markdown into a sanitised element. Relative links open files in the
+ * app through `follow(path)`; relative images load from the file's folder.
+ */
+function renderMarkdown(src, baseDir, ctx, follow) {
+  const html = window.DOMPurify.sanitize(window.marked.parse(src, { gfm: true, async: false }), {
+    FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'option'],
+    FORBID_ATTR: ['style'],
+  });
+  // Work in an inert document so nothing (such as an image) loads before
+  // the links and images below have been rewritten.
+  const inert = new DOMParser().parseFromString('<!doctype html><body><article class="markdown"></article>', 'text/html');
+  const root = inert.querySelector('article');
+  root.innerHTML = html;
+
+  // Ids from documents could clobber globals; use data attributes for anchors.
+  for (const el of root.querySelectorAll('[id], [name]')) { el.removeAttribute('id'); el.removeAttribute('name'); }
+  const seen = new Map();
+  for (const hd of root.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    let slug = hd.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const n = seen.get(slug) || 0;
+    seen.set(slug, n + 1);
+    if (n) slug += `-${n}`;
+    hd.dataset.anchor = slug;
+  }
+
+  for (const a of root.querySelectorAll('a[href]')) {
+    const href = a.getAttribute('href');
+    if (href.startsWith('#')) {
+      a.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        let want = href.slice(1);
+        try { want = decodeURIComponent(want); } catch { /* keep raw */ }
+        want = want.toLowerCase();
+        [...root.querySelectorAll('[data-anchor]')].find((x) => x.dataset.anchor === want)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    } else if (HAS_SCHEME.test(href)) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    } else {
+      const path = resolveRelative(baseDir, href);
+      if (path === null) { a.removeAttribute('href'); continue; }
+      a.setAttribute('href', hashFor(path));
+      a.addEventListener('click', (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
+        ev.preventDefault();
+        follow(path);
+      });
+    }
+  }
+
+  for (const img of root.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src');
+    if (/^data:image\//i.test(src)) continue;
+    if (HAS_SCHEME.test(src)) {
+      // The Content-Security-Policy blocks remote images (no tracking
+      // pixels), so offer a link instead.
+      const link = inert.createElement('a');
+      link.href = src;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'remote-image';
+      link.textContent = `[image: ${img.getAttribute('alt') || src}]`;
+      img.replaceWith(link);
+      continue;
+    }
+    const path = resolveRelative(baseDir, src);
+    if (path === null) { img.remove(); continue; }
+    img.setAttribute('src', ctx.url(path, true));
+    img.setAttribute('loading', 'lazy');
+  }
+  // Event listeners added above survive adoption into the page.
+  return document.adoptNode(root);
+}
+
+/* ================================================================ preview */
+
+const lineCount = (text) => {
+  let n = 1;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++;
+  return n;
+};
+const lineNumbers = (n) => Array.from({ length: n }, (_, i) => i + 1).join('\n');
+const codeViewOf = (text) => h('div', { class: 'code-view' },
+  h('pre', { class: 'gutter', 'aria-hidden': 'true' }, lineNumbers(lineCount(text))),
+  h('pre', { class: 'code' }, text));
+
+/**
+ * Full-screen viewer. `ctx` supplies URLs, text access and `openLink(path)`
+ * for links inside documents; `siblings()` the list to step through.
  */
 function openPreview(entry, ctx, siblings, onChange = () => refresh()) {
   closePreview();
-  const files = siblings().filter((e) => !e.is_dir);
+  const files = siblings().filter((e) => !opensAsFolder(e));
   let idx = files.findIndex((f) => f.path === entry.path);
   if (idx < 0) { files.push(entry); idx = files.length - 1; } else if (entry.forceText) files[idx] = entry;
   const overlay = h('div', { class: 'preview', role: 'dialog', 'aria-modal': 'true' });
   let dirty = false;
   let changed = false;
   let save = null;
+  let saveBtn = null;
+  let keyHook = null;
+  /** Cleans up the current view (e.g. stops a player) before the next one. */
+  let teardown = null;
 
+  function setDirty(v) {
+    dirty = v;
+    overlay.classList.toggle('dirty', v);
+    if (saveBtn) saveBtn.disabled = !v;
+  }
   const confirmDiscard = async () => !dirty || confirmDialog('Discard changes?', 'You have unsaved changes.', 'Discard', true);
 
   async function close() {
@@ -791,9 +934,18 @@ function openPreview(entry, ctx, siblings, onChange = () => refresh()) {
     if (changed) onChange();
   }
   function destroy() {
+    teardown?.();
+    teardown = null;
     overlay.remove();
     document.removeEventListener('keydown', onKey, true);
     activePreview = null;
+  }
+  /** Follow a link inside a document to another file or folder. */
+  async function follow(path) {
+    if (!(await confirmDiscard())) return;
+    destroy();
+    if (changed) onChange();
+    ctx.openLink(path);
   }
   async function step(d) {
     if (files.length < 2 || !(await confirmDiscard())) return;
@@ -804,35 +956,47 @@ function openPreview(entry, ctx, siblings, onChange = () => refresh()) {
     if (document.querySelector('dialog[open]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      if (save) save();
+      if (save && dirty) save();
       return;
     }
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
-    if (e.target.tagName === 'TEXTAREA') return;
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      if (keyHook?.(e)) return; // e.g. closes a menu inside the player
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.target.closest('textarea, input, select, [contenteditable="true"]')) return;
+    if (keyHook?.(e)) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); step(1); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
   }
 
   async function show() {
-    dirty = false;
+    setDirty(false);
     save = null;
+    keyHook = null;
+    teardown?.();
+    teardown = null;
     const e = files[idx];
     const kind = e.forceText ? 'text' : kindOf(e);
     const inline = ctx.url(e.path, true);
     const body = h('div', { class: 'preview-body' });
-    const saveBtn = h('button', { class: 'primary', disabled: true, onclick: () => save && save() }, 'Save');
-    const editable = kind === 'text' && ctx.canEdit();
+    const modes = h('div', { class: 'modes', role: 'group', 'aria-label': 'View mode' });
+    saveBtn = h('button', { class: 'primary hidden', disabled: true, onclick: () => save && save(), title: 'Save (Ctrl+S)' }, 'Save');
     fill(overlay,
       h('div', { class: 'preview-bar' },
-        h('span', { class: 'title' }, icon(kind), e.name),
-        h('span', { class: 'dim' }, fmtSize(e.size)),
+        h('span', { class: 'title' }, icon(kind), h('span', { class: 'name' }, e.name), h('span', { class: 'dirty-mark', title: 'Unsaved changes' }, '●')),
+        e.is_dir ? null : h('span', { class: 'dim size' }, fmtSize(e.size)),
         h('span', { class: 'spacer' }),
+        modes,
+        saveBtn,
         files.length > 1 ? [
           h('button', { onclick: () => step(-1), title: 'Previous (←)', 'aria-label': 'Previous' }, '‹'),
           h('button', { onclick: () => step(1), title: 'Next (→)', 'aria-label': 'Next' }, '›'),
         ] : null,
-        editable ? saveBtn : null,
-        h('a', { class: 'button', href: ctx.url(e.path, false), download: e.name }, 'Download'),
+        kind === 'rtfd' ? h('button', { onclick: () => follow(e.path), title: 'Show the files inside this bundle' }, 'Open as folder') : null,
+        h('a', { class: 'button', href: ctx.url(e.path, false), download: kind === 'rtfd' ? `${e.name}.zip` : e.name }, 'Download'),
         h('button', { onclick: close, title: 'Close (Esc)' }, 'Close')),
       body);
 
@@ -840,11 +1004,35 @@ function openPreview(entry, ctx, siblings, onChange = () => refresh()) {
       h('a', { class: 'button', href: ctx.url(e.path, false), download: e.name }, 'Download'));
 
     if (kind === 'image') body.append(h('img', { src: inline, alt: e.name }));
-    else if (kind === 'video') body.append(h('video', { src: inline, controls: true, autoplay: true }));
-    else if (kind === 'audio') body.append(h('audio', { src: inline, controls: true, autoplay: true }));
+    else if (kind === 'video' || kind === 'audio') {
+      try {
+        await loadPlayer();
+      } catch {
+        // Fall back to the browser's own controls.
+        body.append(h(kind, { src: inline, controls: true, autoplay: true }));
+        return;
+      }
+      if (files[idx] !== e) return;
+      showMedia(e, kind, inline, body);
+    }
     else if (kind === 'pdf') body.append(h('iframe', { src: inline, title: e.name }));
-    else if (kind === 'text') {
-      if (e.size > 10 * 1024 * 1024) { body.append(noPreview('This file is too large to open in the editor.')); return; }
+    else if (kind === 'rtf' || kind === 'rtfd') {
+      if (e.size > 10 * 1024 * 1024) { body.append(noPreview('This file is too large to open here.')); return; }
+      let raw;
+      try {
+        await loadRtf();
+        const docPath = kind === 'rtfd' ? joinPath(e.path, 'TXT.rtf') : e.path;
+        const res = await fetch(ctx.url(docPath, true), { credentials: 'same-origin' });
+        if (!res.ok) throw new ApiError(res.status, res.status === 404 && kind === 'rtfd' ? 'This bundle has no TXT.rtf document.' : `Could not load the file (${res.status}).`);
+        raw = window.RTF.bytesToString(await res.arrayBuffer());
+      } catch (x) {
+        if (files[idx] === e) body.append(noPreview(x.message));
+        return;
+      }
+      if (files[idx] !== e) return;
+      showRtf(e, kind === 'rtfd', raw, body, modes);
+    } else if (kind === 'text') {
+      if (e.size > 10 * 1024 * 1024) { body.append(noPreview('This file is too large to open here.')); return; }
       let text;
       try {
         text = await ctx.text(e.path);
@@ -853,33 +1041,453 @@ function openPreview(entry, ctx, siblings, onChange = () => refresh()) {
         return;
       }
       if (files[idx] !== e) return; // the user moved on while loading
-      const ta = h('textarea', { class: 'editor', spellcheck: 'false', readonly: !editable, 'aria-label': e.name });
-      ta.value = text;
-      ta.addEventListener('input', () => { dirty = true; saveBtn.disabled = false; });
+      showText(e, text, body, modes);
+    } else body.append(noPreview());
+  }
+
+  /** Viewer and editor for text: Markdown renders, everything else gets line numbers. */
+  function showText(e, original, body, modesEl) {
+    const markdown = isMarkdown(e);
+    const editable = ctx.canEdit();
+    const modes = markdown
+      ? [['view', 'Preview'], ['edit', editable ? 'Edit' : 'Source'], ...(editable ? [['split', 'Split']] : [])]
+      : (editable ? [['view', 'View'], ['edit', 'Edit']] : []);
+    let mode = e.forceText && editable ? 'edit' : 'view';
+    let saved = original;
+    let buffer = original;
+    let renderTimer = 0;
+    body.classList.add('text');
+
+    if (editable) {
+      save = async () => {
+        saveBtn.disabled = true;
+        const content = buffer;
+        try {
+          await ctx.save(e.path, content);
+          saved = content;
+          setDirty(buffer !== saved);
+          changed = true;
+          toast('Saved', 'success');
+        } catch (x) {
+          saveBtn.disabled = false;
+          if (x.status !== 401) toast(x.message, 'error');
+        }
+      };
+    }
+    keyHook = (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || !editable || mode !== 'view' || ev.key !== 'e') return false;
+      ev.preventDefault();
+      mode = 'edit';
+      render();
+      return true;
+    };
+
+    const codeView = () => codeViewOf(buffer);
+
+    function markdownPane() {
+      const pane = h('div', { class: 'markdown-pane' }, h('div', { class: 'dim loading' }, 'Rendering…'));
+      const draw = () => loadMarkdown()
+        .then(() => fill(pane, renderMarkdown(buffer, parentPath(e.path), ctx, follow)))
+        .catch((x) => fill(pane, h('p', { class: 'error' }, x.message)));
+      draw();
+      pane.redraw = draw;
+      return pane;
+    }
+
+    function editor(onInput) {
+      const ta = h('textarea', {
+        class: 'editor-input', spellcheck: markdown ? 'true' : 'false', wrap: markdown ? 'soft' : 'off',
+        readonly: !editable, 'aria-label': `${editable ? 'Edit' : 'Source of'} ${e.name}`,
+      });
+      ta.value = buffer;
+      const wrap = h('div', { class: `editor${markdown ? ' soft-wrap' : ''}` });
+      let gutter = null;
+      let lines = 0;
+      const updateGutter = () => {
+        const n = lineCount(buffer);
+        if (gutter && n !== lines) { lines = n; gutter.textContent = lineNumbers(n); }
+      };
+      if (!markdown) {
+        gutter = h('pre', { class: 'gutter', 'aria-hidden': 'true' });
+        ta.addEventListener('scroll', () => { gutter.scrollTop = ta.scrollTop; });
+        updateGutter();
+        wrap.append(gutter);
+      }
+      ta.addEventListener('input', () => {
+        buffer = ta.value;
+        setDirty(buffer !== saved);
+        updateGutter();
+        onInput?.();
+      });
       ta.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Tab' && !ev.shiftKey && editable) {
+        if (ev.key === 'Tab' && !ev.shiftKey && editable && !ev.ctrlKey && !ev.metaKey) {
           ev.preventDefault();
-          ta.setRangeText('\t', ta.selectionStart, ta.selectionEnd, 'end');
+          ta.setRangeText(markdown ? '  ' : '\t', ta.selectionStart, ta.selectionEnd, 'end');
           ta.dispatchEvent(new Event('input'));
         }
       });
-      if (editable) {
-        save = async () => {
-          saveBtn.disabled = true;
-          try {
-            await ctx.save(e.path, ta.value);
-            dirty = false;
-            changed = true;
-            toast('Saved', 'success');
-          } catch (x) {
-            saveBtn.disabled = false;
-            if (x.status !== 401) toast(x.message, 'error');
-          }
-        };
+      wrap.append(ta);
+      wrap.input = ta;
+      return wrap;
+    }
+
+    function render() {
+      clearTimeout(renderTimer);
+      fill(modesEl, modes.length > 1 ? modes.map(([m, label]) => h('button', {
+        class: m === mode ? 'active' : '',
+        'aria-pressed': String(m === mode),
+        title: m === 'edit' && editable ? 'Edit (E)' : null,
+        onclick: () => { if (mode !== m) { mode = m; render(); } },
+      }, label)) : null);
+      saveBtn.classList.toggle('hidden', !editable);
+      let focus = null;
+      if (mode === 'view') {
+        fill(body, markdown ? markdownPane() : codeView());
+      } else if (mode === 'edit') {
+        const ed = editor();
+        fill(body, ed);
+        focus = ed.input;
+      } else {
+        const pane = markdownPane();
+        const ed = editor(() => {
+          clearTimeout(renderTimer);
+          renderTimer = setTimeout(pane.redraw, 150);
+        });
+        // Keep the preview roughly level with the text being edited.
+        ed.input.addEventListener('scroll', () => {
+          const ta = ed.input;
+          const ratio = ta.scrollTop / Math.max(1, ta.scrollHeight - ta.clientHeight);
+          pane.scrollTop = ratio * (pane.scrollHeight - pane.clientHeight);
+        });
+        fill(body, h('div', { class: 'split' }, ed, pane));
+        focus = ed.input;
       }
-      body.append(ta);
-      ta.focus();
-    } else body.append(noPreview());
+      if (focus && editable) focus.focus({ preventScroll: true });
+    }
+    render();
+  }
+
+  /** Video and audio, with the folder's other files of that kind as playlist. */
+  function showMedia(e, kind, inline, body) {
+    const P = window.Player;
+    const queue = files.filter((f) => kindOf(f) === kind);
+    const pos = queue.indexOf(e);
+    const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
+    const subtitles = kind === 'video' ? P.subtitleCandidates(e.name, files).map((s) => ({
+      label: s.label,
+      lang: s.lang,
+      load: async () => {
+        if (s.entry.size > MAX_SUBTITLE_BYTES) throw new Error('the file is too large');
+        const res = await fetch(ctx.url(s.entry.path, true), { credentials: 'same-origin' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return P.decodeText(new Uint8Array(await res.arrayBuffer()));
+      },
+    })) : [];
+    const cover = kind === 'audio' ? P.coverCandidates(e.name, files)[0] : null;
+    const player = P.create({
+      kind,
+      src: inline,
+      entry: e,
+      downloadUrl: ctx.url(e.path, false),
+      resumeKey: `${location.pathname}#${e.path}`,
+      subtitles,
+      coverUrl: cover ? ctx.url(cover.path, true) : null,
+      loadTags: kind === 'audio' ? () => P.fetchTags(inline) : null,
+      queue,
+      neighbour: (d, wrap) => {
+        let i = pos + d;
+        if (i < 0 || i >= queue.length) {
+          if (!wrap) return null;
+          i = (i + queue.length) % queue.length;
+        }
+        return queue[i] === e ? null : queue[i];
+      },
+      select: (entry) => {
+        idx = files.indexOf(entry);
+        show();
+      },
+    });
+    body.classList.add('media');
+    body.append(player.el);
+    player.el.querySelector('.pqueue .current')?.scrollIntoView({ block: 'nearest' });
+    keyHook = player.onKey;
+    teardown = player.destroy;
+  }
+
+  /** Rich text (RTF) viewer and editor; .rtfd bundles are view-only. */
+  function showRtf(e, bundle, raw, body, modesEl) {
+    const RTF = window.RTF;
+    const editable = !bundle && ctx.canEdit();
+    const modes = [['view', 'Preview'], ...(editable ? [['edit', 'Edit']] : []), ['source', 'Source']];
+    const lossy = RTF.parse(raw).lossy;
+    const attachmentUrl = bundle
+      ? (name) => { const p = resolveRelative(e.path, name); return p === null ? null : ctx.url(p, true); }
+      : undefined;
+    let mode = 'view';
+    let saved = raw;
+    let current = raw;
+    let parsed = RTF.parse(raw);
+    let editor = null;
+    let editorDirty = false;
+    let warned = false;
+    body.classList.add('text');
+
+    /** Bring `current` up to date with the editor. */
+    function sync() {
+      if (editor && editorDirty) {
+        current = RTF.serialize(editor);
+        parsed = RTF.parse(current);
+        editorDirty = false;
+      }
+    }
+    const refreshDirty = () => setDirty(editorDirty || current !== saved);
+
+    if (editable) {
+      save = async () => {
+        sync();
+        if (lossy.size && !warned) {
+          const ok = await confirmDialog('Save this document?',
+            `Saving rewrites the file. These parts of it can't be kept and will be removed: ${[...lossy].join(', ')}.`, 'Save anyway', true);
+          if (!ok) return;
+          warned = true;
+        }
+        saveBtn.disabled = true;
+        const content = current;
+        try {
+          await ctx.save(e.path, content);
+          saved = content;
+          refreshDirty();
+          changed = true;
+          toast('Saved', 'success');
+        } catch (x) {
+          saveBtn.disabled = false;
+          if (x.status !== 401) toast(x.message, 'error');
+        }
+      };
+    }
+    keyHook = (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || !editable || mode !== 'view' || ev.key !== 'e') return false;
+      ev.preventDefault();
+      mode = 'edit';
+      render();
+      return true;
+    };
+
+    function toolbar(doc) {
+      let range = null;
+      const remember = () => {
+        const sel = getSelection();
+        if (sel.rangeCount && doc.contains(sel.getRangeAt(0).commonAncestorContainer)) range = sel.getRangeAt(0).cloneRange();
+      };
+      document.addEventListener('selectionchange', remember);
+      const restore = () => {
+        const sel = getSelection();
+        const inside = sel.rangeCount && doc.contains(sel.getRangeAt(0).commonAncestorContainer);
+        doc.focus({ preventScroll: true });
+        // Only fall back to the saved range when focus moved away (e.g. into the size menu).
+        if (!inside && range) { sel.removeAllRanges(); sel.addRange(range); }
+      };
+      const changedDoc = () => doc.dispatchEvent(new Event('input'));
+      const exec = (cmd, value) => {
+        restore();
+        document.execCommand('styleWithCSS', false, false);
+        document.execCommand(cmd, false, value);
+        remember();
+        changedDoc();
+      };
+      // Font size and colour are applied through the CSSOM rather than with
+      // execCommand, which writes style attributes that the CSP blocks.
+      /** Split text at the selection edges and return the selected text nodes. */
+      const selectedTexts = () => {
+        restore();
+        const sel = getSelection();
+        if (!sel.rangeCount || sel.getRangeAt(0).collapsed) return [];
+        const r = sel.getRangeAt(0);
+        let { startContainer: sc, startOffset: so, endContainer: ec } = r;
+        const eo = r.endOffset;
+        if (ec.nodeType === Node.TEXT_NODE && eo < ec.length) ec.splitText(eo);
+        if (sc.nodeType === Node.TEXT_NODE && so > 0) {
+          const rest = sc.splitText(so);
+          if (ec === sc) ec = rest;
+          sc = rest;
+          so = 0;
+        }
+        const span = document.createRange();
+        span.setStart(sc, so);
+        if (ec.nodeType === Node.TEXT_NODE) span.setEnd(ec, ec.length); else span.setEnd(ec, eo);
+        const texts = [];
+        const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.data && span.intersectsNode(n)) texts.push(n);
+        return texts;
+      };
+      const reselect = (texts) => {
+        if (!texts.length) return;
+        getSelection().setBaseAndExtent(texts[0], 0, texts[texts.length - 1], texts[texts.length - 1].length);
+        remember();
+      };
+      const styleSelection = (prop, value) => {
+        const texts = selectedTexts();
+        for (const t of texts) {
+          const wrap = document.createElement('span');
+          wrap.style[prop] = value;
+          t.replaceWith(wrap);
+          wrap.append(t);
+        }
+        reselect(texts);
+        changedDoc();
+      };
+      const BLOCK_TAGS = /^(P|LI|DIV|TD|TH|H[1-6]|BLOCKQUOTE|UL|OL|TABLE|TR|TBODY)$/;
+      /** Move each selected text node out of its formatting elements (links stay). */
+      const clearFormatting = () => {
+        const texts = selectedTexts();
+        for (const t of texts) {
+          let x = t;
+          for (let a = x.parentElement; a && a !== doc && !BLOCK_TAGS.test(a.tagName); a = x.parentElement) {
+            if (a.tagName === 'A') { x = a; continue; }
+            const r = document.createRange();
+            r.setStart(a, 0);
+            r.setEndBefore(x);
+            const before = r.extractContents();
+            r.setStartAfter(x);
+            r.setEnd(a, a.childNodes.length);
+            const after = r.extractContents();
+            if (before.textContent || before.querySelector?.('img, br')) { const c = a.cloneNode(false); c.append(before); a.before(c); }
+            if (after.textContent || after.querySelector?.('img, br')) { const c = a.cloneNode(false); c.append(after); a.after(c); }
+            a.replaceWith(x);
+          }
+        }
+        reselect(texts);
+        changedDoc();
+      };
+      const blocksInSelection = () => {
+        restore();
+        const r = getSelection().rangeCount ? getSelection().getRangeAt(0) : null;
+        if (!r) return [];
+        return [...doc.querySelectorAll('p, li, div, h1, h2, h3, h4, h5, h6, td')].filter((b) => r.intersectsNode(b) && !b.querySelector('p, li'));
+      };
+      const align = (a) => () => { for (const b of blocksInSelection()) b.style.textAlign = a; changedDoc(); };
+      const toggleList = (tag) => {
+        const blocks = blocksInSelection();
+        if (!blocks.length) return;
+        const sel = getSelection();
+        const r = sel.getRangeAt(0);
+        const saved = [r.startContainer, r.startOffset, r.endContainer, r.endOffset];
+        if (blocks.every((b) => b.tagName === 'LI' && b.parentElement.tagName === tag)) {
+          // Take the items out of the list, splitting it where needed.
+          for (const li of blocks) {
+            const list = li.parentElement;
+            const p = document.createElement('p');
+            p.style.textAlign = li.style.textAlign;
+            p.append(...li.childNodes);
+            if (li === list.firstElementChild) list.before(p);
+            else if (li === list.lastElementChild) list.after(p);
+            else {
+              const rest = document.createElement(list.tagName);
+              while (li.nextSibling) rest.append(li.nextSibling);
+              list.after(p, rest);
+            }
+            li.remove();
+            if (!list.children.length) list.remove();
+          }
+        } else {
+          for (const b of blocks) {
+            if (b.tagName === 'LI') {
+              const old = b.parentElement;
+              if (old.tagName !== tag) { const n = document.createElement(tag); n.append(...old.childNodes); old.replaceWith(n); }
+              continue;
+            }
+            if (b.tagName === 'TD') continue;
+            const li = document.createElement('li');
+            li.style.textAlign = b.style.textAlign;
+            li.append(...b.childNodes);
+            const prev = b.previousElementSibling;
+            if (prev && prev.tagName === tag) { prev.append(li); b.remove(); } else { const list = document.createElement(tag); list.append(li); b.replaceWith(list); }
+            const next = li.parentElement.nextElementSibling;
+            if (next && next.tagName === tag) { li.parentElement.append(...next.childNodes); next.remove(); }
+          }
+        }
+        sel.setBaseAndExtent(...saved);
+        remember();
+        changedDoc();
+      };
+      const btn = (label, title, fn, cls = '') => h('button', { type: 'button', title, class: cls, onmousedown: (ev) => ev.preventDefault(), onclick: fn }, label);
+      const size = h('select', {
+        title: 'Font size',
+        onchange: () => {
+          const pt = size.value;
+          size.value = '';
+          if (pt) styleSelection('fontSize', `${pt}pt`);
+        },
+      }, h('option', { value: '' }, 'Size'), [9, 10, 11, 12, 13, 14, 16, 18, 24, 30, 36, 48, 64].map((n) => h('option', { value: String(n) }, `${n}`)));
+      const color = h('input', {
+        type: 'color', title: 'Text colour', value: '#000000',
+        onchange: () => styleSelection('color', color.value),
+      });
+      const bar = h('div', { class: 'rtf-toolbar', role: 'toolbar', 'aria-label': 'Formatting' },
+        btn(h('b', {}, 'B'), 'Bold (Ctrl+B)', () => exec('bold')),
+        btn(h('i', {}, 'I'), 'Italic (Ctrl+I)', () => exec('italic')),
+        btn(h('u', {}, 'U'), 'Underline (Ctrl+U)', () => exec('underline')),
+        btn(h('s', {}, 'S'), 'Strikethrough', () => exec('strikeThrough')),
+        h('span', { class: 'sep' }),
+        size, color,
+        h('span', { class: 'sep' }),
+        btn('⯇', 'Align left', align('left')),
+        btn('≡', 'Centre', align('center')),
+        btn('⯈', 'Align right', align('right')),
+        btn('☰', 'Justify', align('justify')),
+        h('span', { class: 'sep' }),
+        btn('• List', 'Bulleted list', () => toggleList('UL')),
+        btn('1. List', 'Numbered list', () => toggleList('OL')),
+        h('span', { class: 'sep' }),
+        btn('Clear', 'Clear formatting', clearFormatting));
+      bar.cleanup = () => document.removeEventListener('selectionchange', remember);
+      return bar;
+    }
+
+    let cleanupToolbar = null;
+    function render() {
+      if (mode !== 'edit' && editor) {
+        sync();
+        editor = null;
+        cleanupToolbar?.();
+        cleanupToolbar = null;
+      }
+      fill(modesEl, modes.map(([m, label]) => h('button', {
+        class: m === mode ? 'active' : '',
+        'aria-pressed': String(m === mode),
+        title: m === 'edit' ? 'Edit (E)' : null,
+        onclick: () => { if (mode !== m) { mode = m; render(); } },
+      }, label)));
+      saveBtn.classList.toggle('hidden', !editable);
+      if (mode === 'source') {
+        fill(body, codeViewOf(current));
+        return;
+      }
+      const doc = RTF.render(parsed, { attachmentUrl });
+      if (mode === 'view') {
+        fill(body, h('div', { class: 'rtf-pane' }, doc));
+        return;
+      }
+      doc.contentEditable = 'true';
+      doc.spellcheck = true;
+      doc.setAttribute('role', 'textbox');
+      doc.setAttribute('aria-multiline', 'true');
+      doc.setAttribute('aria-label', `Edit ${e.name}`);
+      doc.addEventListener('input', () => { editorDirty = true; refreshDirty(); });
+      doc.addEventListener('paste', (ev) => {
+        // Paste as plain text: pasted HTML could carry anything.
+        ev.preventDefault();
+        document.execCommand('insertText', false, ev.clipboardData.getData('text/plain'));
+      });
+      doc.addEventListener('drop', (ev) => ev.preventDefault());
+      editor = doc;
+      const bar = toolbar(doc);
+      cleanupToolbar = bar.cleanup;
+      fill(body, h('div', { class: 'rtf-pane editing' }, bar, h('div', { class: 'rtf-scroll' }, doc)));
+      document.execCommand('defaultParagraphSeparator', false, 'p');
+      doc.focus({ preventScroll: true });
+    }
+    render();
   }
 
   document.addEventListener('keydown', onKey, true);
@@ -1060,6 +1668,10 @@ async function publicView(id) {
       return res.text();
     },
     canEdit: () => false,
+    openLink: (path) => {
+      const hash = hashFor(path);
+      if (location.hash === hash) load(); else location.hash = hash;
+    },
   };
   let listing = null;
   let rootName = 'Shared folder';
@@ -1075,6 +1687,21 @@ async function publicView(id) {
       return;
     }
     if (!sub) rootName = listing.name;
+    if (!listing.is_dir && sub) {
+      // A file inside a shared folder: show its folder with the file open.
+      const file = listing;
+      const dir = parentPath(sub);
+      try {
+        listing = await api('GET', `/api/public/${encodeURIComponent(id)}?` + qs({ path: dir }), undefined, { noAuthRedirect: true });
+      } catch {
+        return;
+      }
+      document.title = `${file.name} · Shared`;
+      render(dir);
+      const entries = listing.entries;
+      openPreview(file, ctx, () => entries, () => {});
+      return;
+    }
     document.title = `${listing.name} · Shared`;
     render(sub);
   }
@@ -1084,7 +1711,8 @@ async function publicView(id) {
     const header = h('header', { class: 'topbar' }, h('span', { class: 'logo' }, icon('folder'), 'File Browser'), h('span', { class: 'dim' }, 'Shared with you'));
     if (!listing.is_dir) {
       const kind = kindOf(listing);
-      const previewable = ['image', 'video', 'audio', 'pdf', 'text'].includes(kind) && listing.size <= 10 * 1024 * 1024;
+      const previewable = ['video', 'audio'].includes(kind)
+        || (['image', 'pdf', 'text', 'rtf'].includes(kind) && listing.size <= 10 * 1024 * 1024);
       fill($('#root'), header, h('main', { class: 'content share-card card' },
         icon(kind), h('h2', {}, listing.name), h('p', { class: 'dim' }, `${fmtSize(listing.size)} · ${fmtDate(listing.modified)}`),
         h('div', { class: 'actions' },
@@ -1101,8 +1729,8 @@ async function publicView(id) {
     const entries = listing.entries;
     const rows = entries.map((e) => h('tr', {},
       h('td', { class: 'name' }, h('div', { class: 'name-cell' }, icon(kindOf(e)), h('a', {
-        href: e.is_dir ? hashFor(e.path) : '#',
-        onclick: (ev) => { if (!e.is_dir) { ev.preventDefault(); openPreview(e, ctx, () => entries, () => {}); } },
+        href: opensAsFolder(e) ? hashFor(e.path) : '#',
+        onclick: (ev) => { if (!opensAsFolder(e)) { ev.preventDefault(); openPreview(e, ctx, () => entries, () => {}); } },
       }, e.name))),
       h('td', { class: 'size' }, e.is_dir ? '—' : fmtSize(e.size)),
       h('td', { class: 'date' }, fmtDate(e.modified)),

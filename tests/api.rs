@@ -768,8 +768,17 @@ async fn web_ui_is_served() {
         assert!(r.text().contains("/app.js"), "{uri}");
         assert!(r.headers.contains_key(header::CONTENT_SECURITY_POLICY));
     }
-    let r = t.send(Request::get("/app.js").body(Body::empty()).unwrap()).await;
-    assert_eq!(r.headers[header::CONTENT_TYPE], "text/javascript");
+    for js in [
+        "/app.js",
+        "/rtf.js",
+        "/player.js",
+        "/vendor/marked.umd.js",
+        "/vendor/purify.min.js",
+    ] {
+        let r = t.send(Request::get(js).body(Body::empty()).unwrap()).await;
+        assert_eq!(r.status, StatusCode::OK, "{js}");
+        assert_eq!(r.headers[header::CONTENT_TYPE], "text/javascript", "{js}");
+    }
 
     let r = t
         .send(Request::get("/api/does-not-exist").body(Body::empty()).unwrap())

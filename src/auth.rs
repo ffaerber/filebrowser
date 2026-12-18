@@ -20,6 +20,9 @@ use crate::{
 pub const COOKIE: &str = "fb_token";
 /// Header required on state-changing requests authenticated by cookie (CSRF guard).
 pub const CSRF_HEADER: &str = "x-requested-with";
+/// Longer passwords are refused before hashing, so a huge one cannot be used
+/// to burn CPU time.
+pub const MAX_PASSWORD_BYTES: usize = 1024;
 
 pub fn hash_password(pw: &str) -> anyhow::Result<String> {
     Argon2::default()
@@ -39,6 +42,9 @@ pub fn check_new_password(pw: &str) -> AppResult<()> {
     if pw.chars().count() < 8 {
         return Err(AppError::bad_request("password must be at least 8 characters"));
     }
+    if pw.len() > MAX_PASSWORD_BYTES {
+        return Err(AppError::bad_request("password is too long"));
+    }
     Ok(())
 }
 
@@ -48,6 +54,8 @@ struct Claims {
     /// Session epoch of the user at issue time.
     ep: u64,
     exp: u64,
+    /// Token id, so a single session can be ended on sign-out.
+    jti: String,
 }
 
 pub fn issue_token(state: &AppState, user: &User) -> AppResult<String> {
@@ -56,6 +64,7 @@ pub fn issue_token(state: &AppState, user: &User) -> AppResult<String> {
         sub: user.id,
         ep: user.session_epoch,
         exp: util::now() + state.token_ttl_secs,
+        jti: util::random_token(16),
     };
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
@@ -65,18 +74,38 @@ pub fn issue_token(state: &AppState, user: &User) -> AppResult<String> {
     .map_err(AppError::internal)
 }
 
-fn user_from_token(state: &AppState, token: &str) -> Option<User> {
+fn decode(state: &AppState, token: &str) -> Option<Claims> {
     let secret = state.db.read(|d| d.secret.clone());
-    let data = jsonwebtoken::decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()).ok()?,
-        &Validation::new(Algorithm::HS256),
-    )
-    .ok()?;
-    let c = data.claims;
-    state
-        .db
-        .read(|d| d.user(c.sub).filter(|u| u.session_epoch == c.ep).cloned())
+    let mut v = Validation::new(Algorithm::HS256);
+    v.leeway = 0;
+    jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()).ok()?, &v)
+        .ok()
+        .map(|d| d.claims)
+}
+
+fn user_from_token(state: &AppState, token: &str) -> Option<User> {
+    let c = decode(state, token)?;
+    state.db.read(|d| {
+        if d.revoked.iter().any(|r| r.jti == c.jti) {
+            return None;
+        }
+        d.user(c.sub).filter(|u| u.session_epoch == c.ep).cloned()
+    })
+}
+
+/// End one session for good: its token stops working even if it was copied.
+pub fn revoke(state: &AppState, token: &str) -> AppResult<()> {
+    let Some(c) = decode(state, token) else {
+        return Ok(()); // invalid or expired already
+    };
+    let now = util::now();
+    state.db.write(|d| {
+        d.revoked.retain(|r| r.exp > now);
+        if !d.revoked.iter().any(|r| r.jti == c.jti) {
+            d.revoked.push(crate::db::Revoked { jti: c.jti, exp: c.exp });
+        }
+        Ok::<_, AppError>(())
+    })
 }
 
 /// The authenticated user of a request.

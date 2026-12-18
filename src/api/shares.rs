@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 
 use axum::{
     Json,
@@ -45,11 +45,13 @@ pub async fn create(
     let base = st.user_base(&user)?;
     let abs = paths::resolve(&base, &req.path)?;
     tokio::fs::metadata(&abs).await?;
+    let real = abs.canonicalize()?;
     let now = util::now();
     let share = Share {
         id: util::random_token(24),
         user_id: user.id,
         path: paths::to_rel(&base, &abs),
+        target: paths::to_rel(&st.root, &real),
         created: now,
         expires: req
             .expires_hours
@@ -124,9 +126,89 @@ fn resolve_public(st: &AppState, id: &str, sub: &str) -> AppResult<(PathBuf, Pat
         return Err(AppError::not_found());
     }
     let base = st.user_base(&owner)?;
-    let root = paths::resolve(&base, &share.path)?.canonicalize()?;
+    // The link names a fixed place on disk. If that place is no longer inside
+    // the owner's folder (their scope changed), the link is dead.
+    let root = paths::resolve(&st.root, &share.target)?.canonicalize()?;
+    if !root.starts_with(&base) {
+        return Err(AppError::not_found());
+    }
     let target = paths::resolve(&root, sub)?;
     Ok((root, target))
+}
+
+/// Keep share links in step with the files they point to: after `removed`
+/// (a real path) was deleted or replaced, links to it or anything inside it
+/// are removed; after it was moved to `moved_to`, they follow it.
+/// Applies to every user's links, not only those of whoever made the change.
+pub fn forget_path(st: &AppState, removed: &FsPath, moved_to: Option<&FsPath>) -> AppResult<()> {
+    let bases: Vec<(u64, Option<PathBuf>)> = st
+        .db
+        .read(|d| d.users.iter().map(|u| (u.id, st.existing_user_base(u))).collect());
+    let base_of = |id: u64| bases.iter().find(|(u, _)| *u == id).and_then(|(_, b)| b.clone());
+    let affected = st
+        .db
+        .read(|d| d.shares.iter().any(|s| st.root.join(&s.target).starts_with(removed)));
+    if !affected {
+        return Ok(());
+    }
+    st.db.write(|d| {
+        d.shares.retain_mut(|s| {
+            let real = st.root.join(&s.target);
+            let Ok(rest) = real.strip_prefix(removed) else {
+                return true;
+            };
+            let (Some(to), Some(base)) = (moved_to, base_of(s.user_id)) else {
+                return false;
+            };
+            let new = if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rest)
+            };
+            if !new.starts_with(&base) || !new.starts_with(&st.root) {
+                return false;
+            }
+            s.target = paths::to_rel(&st.root, &new);
+            s.path = paths::to_rel(&base, &new);
+            true
+        });
+        Ok::<_, AppError>(())
+    })
+}
+
+/// Give links made before `target` existed their real location, resolved
+/// through the owner's current scope (what those links used to do).
+pub fn migrate(st: &AppState) -> anyhow::Result<()> {
+    let todo: Vec<(String, u64, String)> = st.db.read(|d| {
+        d.shares
+            .iter()
+            .filter(|s| s.target.is_empty())
+            .map(|s| (s.id.clone(), s.user_id, s.path.clone()))
+            .collect()
+    });
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let mut found = Vec::new();
+    for (id, user_id, path) in todo {
+        let owner = st.db.read(|d| d.user(user_id).cloned());
+        let real = owner
+            .and_then(|u| st.user_base(&u).ok())
+            .and_then(|base| paths::resolve(&base, &path).ok())
+            .and_then(|p| p.canonicalize().ok());
+        found.push((id, real.map(|r| paths::to_rel(&st.root, &r))));
+    }
+    st.db.write(|d| {
+        d.shares.retain_mut(|s| match found.iter().find(|(id, _)| *id == s.id) {
+            Some((_, Some(t))) => {
+                s.target = t.clone();
+                true
+            }
+            Some((_, None)) => false,
+            None => true,
+        });
+        Ok::<_, anyhow::Error>(())
+    })
 }
 
 #[derive(Deserialize)]

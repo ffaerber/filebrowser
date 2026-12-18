@@ -60,8 +60,13 @@ pub fn mime_of(path: &Path) -> String {
 pub async fn entry_for(base: &Path, abs: &Path) -> AppResult<Entry> {
     let lmeta = tokio::fs::symlink_metadata(abs).await?;
     let is_symlink = lmeta.file_type().is_symlink();
-    // Follow symlinks for size/type, but fall back to the link itself if dangling.
-    let meta = if is_symlink {
+    // Follow symlinks for size/type only when they stay inside the base, so
+    // nothing is revealed about files elsewhere.
+    let inside = is_symlink
+        && tokio::fs::canonicalize(abs)
+            .await
+            .is_ok_and(|real| real.starts_with(base));
+    let meta = if inside {
         tokio::fs::metadata(abs).await.unwrap_or(lmeta)
     } else {
         lmeta
@@ -147,6 +152,10 @@ pub async fn serve_path(abs: &Path, inline: bool, req: Request) -> AppResult<Res
     if meta.is_dir() {
         return zip_response(vec![abs.to_path_buf()], &format!("{name}.zip"));
     }
+    if !meta.is_file() {
+        // Named pipes, sockets and devices would block or never end.
+        return Err(AppError::bad_request("not a regular file"));
+    }
 
     let mime = mime_of(abs);
     let mut resp = ServeFile::new_with_mime(abs, &mime.parse().unwrap_or(mime_guess::mime::APPLICATION_OCTET_STREAM))
@@ -190,7 +199,7 @@ fn zip_paths(roots: Vec<PathBuf>) -> Body {
             for root in &roots {
                 let base_name = root
                     .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
+                    .map(|n| paths::zip_name(&n.to_string_lossy()))
                     .unwrap_or_else(|| "files".into());
                 // Items picked from search results can share a name.
                 let mut top = base_name.clone();
@@ -216,7 +225,7 @@ fn zip_paths(roots: Vec<PathBuf>) -> Body {
                     for e in children {
                         let ft = e.file_type()?;
                         let path = e.path();
-                        let rel = format!("{top}/{}", paths::to_rel(root, &path));
+                        let rel = format!("{top}/{}", paths::zip_name(&paths::to_rel(root, &path)));
                         // Symlinks are skipped: they could point outside the user's scope.
                         if ft.is_dir() {
                             zip.add_directory(format!("{rel}/"), opts)?;
@@ -291,6 +300,9 @@ pub async fn read_content(
     let meta = tokio::fs::metadata(&abs).await?;
     if meta.is_dir() {
         return Err(AppError::bad_request("is a directory"));
+    }
+    if !meta.is_file() {
+        return Err(AppError::bad_request("not a regular file"));
     }
     if meta.len() > MAX_EDIT_BYTES {
         return Err(AppError::new(StatusCode::PAYLOAD_TOO_LARGE, "file too large to edit"));
@@ -389,16 +401,20 @@ pub async fn delete(
     Query(q): Query<PathQuery>,
 ) -> AppResult<StatusCode> {
     require(user.perms.delete)?;
-    let (base, abs) = base_and_path(&st, &user, &q.path)?;
+    let base = st.user_base(&user)?;
+    // The entry itself: deleting a symlink removes the link, not its target.
+    let abs = paths::resolve_entry(&base, &q.path)?;
     if abs == base {
         return Err(AppError::bad_request("cannot delete the root folder"));
     }
+    let real = paths::real_entry(&abs);
     let meta = tokio::fs::symlink_metadata(&abs).await?;
     if meta.is_dir() {
         tokio::fs::remove_dir_all(&abs).await?;
     } else {
         tokio::fs::remove_file(&abs).await?;
     }
+    super::shares::forget_path(&st, &real, None)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -420,15 +436,28 @@ pub async fn move_or_copy(
 ) -> AppResult<StatusCode> {
     require(user.perms.write)?;
     let base = st.user_base(&user)?;
-    let src = paths::resolve(&base, &r.from)?;
+    // A copy follows the source (it copies the content); a move or rename
+    // only moves the entry itself.
+    let src = if r.copy {
+        paths::resolve(&base, &r.from)?
+    } else {
+        paths::resolve_entry(&base, &r.from)?
+    };
     let dst = paths::resolve(&base, &r.to)?;
     if src == base || dst == base {
         return Err(AppError::bad_request("cannot move the root folder"));
     }
-    if dst.starts_with(&src) {
+    // Compare real locations: through a symlinked folder, `a` and `link/a`
+    // can be the same place.
+    let (real_src, real_dst) = if r.copy {
+        (src.canonicalize()?, paths::real_entry(&dst))
+    } else {
+        (paths::real_entry(&src), paths::real_entry(&dst))
+    };
+    if real_dst.starts_with(&real_src) {
         return Err(AppError::bad_request("cannot move a folder into itself"));
     }
-    if src.starts_with(&dst) {
+    if real_src.starts_with(&real_dst) {
         return Err(AppError::bad_request("cannot replace a folder containing the source"));
     }
     tokio::fs::symlink_metadata(&src).await?;
@@ -443,6 +472,8 @@ pub async fn move_or_copy(
         } else {
             tokio::fs::remove_file(&dst).await?
         }
+        // What was there is gone; links to it must not show the new content.
+        super::shares::forget_path(&st, &real_dst, None)?;
     }
     if let Some(p) = dst.parent() {
         tokio::fs::create_dir_all(p).await?;
@@ -451,6 +482,8 @@ pub async fn move_or_copy(
         tokio::task::spawn_blocking(move || copy_recursive(&src, &dst)).await??;
     } else {
         tokio::fs::rename(&src, &dst).await?;
+        // Share links follow the renamed file.
+        super::shares::forget_path(&st, &real_src, Some(&paths::real_entry(&dst)))?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -127,8 +127,7 @@ pub async fn callback(State(st): State<AppState>, jar: CookieJar, Query(q): Quer
             "Your account has no access to File Browser. Ask an administrator to grant you a role.",
         );
     };
-    let scope = o.scope_for(&identity);
-    let result = upsert_user(&st, &identity, perms, &scope).and_then(|u| auth::issue_token(&st, &u).map(|t| (u, t)));
+    let result = upsert_user(&st, &o, &identity, perms).and_then(|u| auth::issue_token(&st, &u).map(|t| (u, t)));
     let (user, token) = match result {
         Ok(v) => v,
         Err(e) => {
@@ -144,11 +143,55 @@ pub async fn callback(State(st): State<AppState>, jar: CookieJar, Query(q): Quer
     (jar, Redirect::to("/")).into_response()
 }
 
+fn clean_scope(scope: &str) -> AppResult<String> {
+    Ok(paths::clean(scope)?.to_string_lossy().replace('\\', "/"))
+}
+
 /// Create or refresh the local record of a provider identity. Permissions and
 /// folder always follow the provider; if they changed, older sessions end.
-fn upsert_user(st: &AppState, id: &Identity, perms: Perms, scope: &str) -> AppResult<User> {
-    let scope = paths::clean(scope)?.to_string_lossy().replace('\\', "/");
+///
+/// The folder is the token's scope claim if it has one; otherwise the whole
+/// root for administrators, and for everyone else the default scope. When that
+/// is a per-user template, each user's folder is chosen once and kept, and
+/// never shared with another account, even one whose name differs only in
+/// case or punctuation.
+fn upsert_user(st: &AppState, o: &crate::oidc::Oidc, id: &Identity, perms: Perms) -> AppResult<User> {
+    let claim = id.scope.as_deref().map(clean_scope).transpose()?;
+    let template = clean_scope(&o.scope_for(&Identity {
+        scope: None,
+        ..id.clone()
+    }))?;
+    let personal = o.personal_folders();
     st.db.write(|d| {
+        let existing_home = d.user_by_sub(&id.sub).and_then(|u| u.oidc_home.clone());
+        let mut home = None;
+        let scope = if let Some(c) = claim {
+            c
+        } else if perms.admin {
+            String::new()
+        } else if personal {
+            let h = existing_home.unwrap_or_else(|| {
+                let taken = |c: &str| {
+                    let c = c.to_lowercase();
+                    d.users.iter().any(|u| {
+                        u.oidc_sub.as_deref() != Some(id.sub.as_str())
+                            && (u.scope.to_lowercase() == c
+                                || u.oidc_home.as_deref().map(str::to_lowercase) == Some(c.clone()))
+                    })
+                };
+                let mut candidate = template.clone();
+                let mut n = 2;
+                while taken(&candidate) {
+                    candidate = format!("{template}-{n}");
+                    n += 1;
+                }
+                candidate
+            });
+            home = Some(h.clone());
+            h
+        } else {
+            template
+        };
         if let Some(u) = d
             .users
             .iter_mut()
@@ -160,6 +203,9 @@ fn upsert_user(st: &AppState, id: &Identity, perms: Perms, scope: &str) -> AppRe
             u.username = id.username.clone();
             u.perms = perms;
             u.scope = scope;
+            if home.is_some() {
+                u.oidc_home = home;
+            }
             return Ok(u.clone());
         }
         let user = User {
@@ -170,6 +216,7 @@ fn upsert_user(st: &AppState, id: &Identity, perms: Perms, scope: &str) -> AppRe
             perms,
             session_epoch: 0,
             oidc_sub: Some(id.sub.clone()),
+            oidc_home: home,
         };
         d.next_user_id += 1;
         d.users.push(user.clone());
