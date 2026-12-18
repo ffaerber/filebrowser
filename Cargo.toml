@@ -1,6 +1,6 @@
 [package]
 name = "filebrowser"
-version = "0.1.0"
+version = "0.3.0"
 description = "A self-hosted web file browser"
 license = "MIT"
 repository = "https://github.com/ffaerber/filebrowser"

@@ -5,6 +5,8 @@ All notable changes are listed here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 - Sign-in by a trusted header for running behind a sign-in gateway:
   `--auth-header` and `--auth-header-perms`. Only allowed on a loopback
@@ -58,5 +60,6 @@ replacement for the deprecated filebrowser/filebrowser.
 - Docker image `ghcr.io/ffaerber/filebrowser`, running as a non-root user
   with a health check.
 
-[Unreleased]: https://github.com/ffaerber/filebrowser/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ffaerber/filebrowser/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ffaerber/filebrowser/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/ffaerber/filebrowser/releases/tag/v0.1.0
