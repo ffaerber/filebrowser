@@ -362,3 +362,59 @@ async fn share_links_can_be_turned_off() {
         .json();
     assert_eq!(cfg["shares"], false);
 }
+
+#[tokio::test]
+async fn sharing_can_lead_to_another_page() {
+    let page = "https://portal.example.com/share?file={path}";
+    let opts = Options {
+        shares: false,
+        share_page: Some(page.into()),
+        ..gateway(Perms::read_only())
+    };
+    let env = Env::new(opts);
+    let cfg = env
+        .send(Request::get("/api/auth/config").body(Body::empty()).unwrap())
+        .await
+        .json();
+    assert_eq!(cfg["share_page"], page);
+    let plain = Env::new(gateway(Perms::read_only()));
+    let cfg = plain
+        .send(Request::get("/api/auth/config").body(Body::empty()).unwrap())
+        .await
+        .json();
+    assert_eq!(cfg["share_page"], Value::Null);
+}
+
+#[test]
+fn a_share_page_is_a_web_address_with_one_path() {
+    for good in [
+        "https://portal.example.com/share?file={path}",
+        "http://localhost:3000/{path}",
+    ] {
+        filebrowser::check_share_page(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+    for bad in [
+        "https://portal.example.com/share",
+        "https://portal.example.com/{path}/{path}",
+        "https://{path}.example.com/",
+        "https://portal.example.com:{path}/",
+        "javascript:alert('{path}')",
+        "data:text/html,{path}",
+        "/share?file={path}",
+        "portal.example.com/{path}",
+    ] {
+        assert!(filebrowser::check_share_page(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_share_page_needs_the_built_in_links_off() {
+    let root = tempfile::tempdir().unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let opts = Options {
+        share_page: Some("https://portal.example.com/{path}".into()),
+        ..Options::default()
+    };
+    let made = filebrowser::make_state(Db::open(&db.path().join("db.json")).unwrap(), root.path(), opts);
+    assert!(made.err().unwrap().to_string().contains("--shares false"));
+}
