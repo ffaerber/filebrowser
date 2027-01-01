@@ -35,6 +35,8 @@ pub struct AuthConfig {
     pub header: bool,
     /// Public share links are allowed.
     pub shares: bool,
+    /// A page elsewhere that makes links, with `{path}` for the file.
+    pub share_page: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +52,7 @@ pub async fn config(State(st): State<AppState>) -> Json<AuthConfig> {
         local_login: st.local_login,
         header: st.header_auth.is_some(),
         shares: st.shares,
+        share_page: st.share_page.clone(),
         oidc: st.oidc.as_ref().map(|o| OidcInfo {
             name: o.cfg.name.clone(),
             account_url: o.account_url(),

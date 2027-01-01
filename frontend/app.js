@@ -281,6 +281,13 @@ const appCtx = {
 
 /** Public share links are allowed on this server. */
 const sharesOn = () => S.auth?.shares !== false;
+/** The page elsewhere that makes a link to the file at path, if there is one
+ *  (--share-page). It gets the path below the served folder, the user's own
+ *  folder included. Who may share is for that page to say. */
+const sharePage = (path) => {
+  const full = encodeURIComponent(joinPath(S.user?.scope, path));
+  return S.auth?.share_page?.replace('{path}', () => full);
+};
 
 function renderLogin(msg) {
   closePreview();
@@ -461,6 +468,9 @@ function renderActions() {
   }
   a.append(h('span', { class: 'count' }, `${n} selected`), b('Download', downloadSelected));
   if (n === 1 && p.share && sharesOn()) a.append(b('Share', () => shareDialog(sel[0])));
+  if (n === 1 && sharePage(sel[0]) && !currentEntries().find((e) => e.path === sel[0])?.is_dir) {
+    a.append(h('a', { class: 'button', href: sharePage(sel[0]), target: '_blank', rel: 'noopener' }, 'Share'));
+  }
   if (n === 1 && p.write) a.append(b('Rename', () => renameEntry(sel[0])));
   if (p.write) a.append(b('Move', () => moveCopy(sel, false)), b('Copy', () => moveCopy(sel, true)));
   if (p.delete) a.append(b('Delete', () => deleteEntries(sel), 'danger'));

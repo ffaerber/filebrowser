@@ -34,6 +34,9 @@ pub struct Options {
     pub header_auth: Option<HeaderAuth>,
     /// Allow public share links.
     pub shares: bool,
+    /// A page elsewhere that makes links, in place of ours: its address, with
+    /// `{path}` for the file. Needs `shares` off.
+    pub share_page: Option<String>,
 }
 
 impl Default for Options {
@@ -45,6 +48,7 @@ impl Default for Options {
             oidc: None,
             header_auth: None,
             shares: true,
+            share_page: None,
         }
     }
 }
@@ -72,6 +76,24 @@ pub fn check_header_auth_address(address: &std::net::IpAddr) -> Result<()> {
     Ok(())
 }
 
+/// Check the address of a page that makes links: a web address with one
+/// `{path}`, after the host.
+pub fn check_share_page(page: &str) -> Result<()> {
+    if page.matches("{path}").count() != 1 {
+        bail!("--share-page needs {{path}} once, where the file's path goes");
+    }
+    let url = reqwest::Url::parse(&page.replace("{path}", "x")).context("--share-page is not a web address")?;
+    let host = url.host_str().unwrap_or_default();
+    if !matches!(url.scheme(), "http" | "https") || host.is_empty() {
+        bail!("--share-page must be an http or https address");
+    }
+    let other = reqwest::Url::parse(&page.replace("{path}", "y")).context("--share-page is not a web address")?;
+    if other.origin() != url.origin() {
+        bail!("--share-page cannot have {{path}} in its host");
+    }
+    Ok(())
+}
+
 /// Build the shared state serving `root`.
 pub fn make_state(db: Db, root: &Path, opts: Options) -> Result<AppState> {
     let root = root
@@ -83,6 +105,12 @@ pub fn make_state(db: Db, root: &Path, opts: Options) -> Result<AppState> {
     if opts.header_auth.is_some() && (opts.local_login || opts.oidc.is_some()) {
         bail!("--auth-header cannot be combined with password sign-in or OIDC");
     }
+    if let Some(page) = &opts.share_page {
+        check_share_page(page)?;
+        if opts.shares {
+            bail!("--share-page takes the place of the built-in share links: it needs --shares false");
+        }
+    }
     let state = AppState(Arc::new(Inner {
         db,
         root,
@@ -92,6 +120,7 @@ pub fn make_state(db: Db, root: &Path, opts: Options) -> Result<AppState> {
         oidc: opts.oidc.map(oidc::Oidc::new).transpose()?.map(Arc::new),
         header_auth: opts.header_auth,
         shares: opts.shares,
+        share_page: opts.share_page,
         hashing: tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).min(8)),
     }));
     api::shares::migrate(&state)?;

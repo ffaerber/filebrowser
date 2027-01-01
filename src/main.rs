@@ -67,6 +67,11 @@ struct ServeArgs {
     /// Allow public share links. When false, existing links stop working too.
     #[arg(long, env = "FB_SHARES", default_value_t = true, action = ArgAction::Set)]
     shares: bool,
+    /// Send "Share" on a file to this page, which makes the link, instead of
+    /// making one here; {path} stands for the file's path below --root, e.g.
+    /// https://portal.example.com/share?file={path}. Needs --shares false.
+    #[arg(long, env = "FB_SHARE_PAGE")]
+    share_page: Option<String>,
 
     #[command(flatten)]
     header: HeaderArgs,
@@ -191,6 +196,7 @@ impl ServeArgs {
             oidc,
             header_auth,
             shares: self.shares,
+            share_page: non_empty(&self.share_page),
         })
     }
 
@@ -269,6 +275,9 @@ async fn serve(db: Db, args: ServeArgs) -> Result<()> {
     }
     if !state.shares {
         tracing::info!("public share links are off");
+    }
+    if let Some(page) = &state.share_page {
+        tracing::info!("files are shared at {page}");
     }
     if !state.local_login {
         tracing::info!("password sign-in is disabled");

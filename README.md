@@ -68,6 +68,7 @@ its random password is printed to the log. Change it from the user menu.
 | `--secure-cookie` | `FB_SECURE_COOKIE` | off | Set when served over HTTPS |
 | `--local-login` | `FB_LOCAL_LOGIN` | on, off with OIDC | Allow username and password sign-in |
 | `--shares` | `FB_SHARES` | `true` | Allow public share links. With `false`, nobody can create one, links made before stop working (404), and the UI hides sharing |
+| `--share-page` | `FB_SHARE_PAGE` | | Another page that makes links to files, see [below](#sharing-through-another-page). Needs `--shares false` |
 | `--auth-header` | `FB_AUTH_HEADER` | | Sign in by a header from a gateway in front, see [below](#behind-a-sign-in-gateway) |
 | `--auth-header-perms` | `FB_AUTH_HEADER_PERMS` | read only | Permissions of new header users: any of `write,delete,share,admin` |
 
@@ -226,6 +227,21 @@ filebrowser --root /srv/media --address 127.0.0.1 \
   an `X-Requested-With` header, which the web app sends and a cross-site form
   or link cannot. The gateway should pass that header through. This matters
   because the gateway's own session cookie travels with cross-site requests.
+
+## Sharing through another page
+
+Where a gateway or portal makes its own links, "Share" can lead there instead
+of making a link here:
+
+```sh
+filebrowser --root /srv --shares false \
+  --share-page 'https://portal.example.com/share?file={path}'
+```
+
+Selecting one file then offers "Share", which opens that page in a new tab.
+`{path}` is the file's path below `--root`, percent-encoded. Everyone signed
+in sees the button: the other page decides who may share, and checks the path
+it is given, as anyone can type one.
 
 ## Security notes
 

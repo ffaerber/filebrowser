@@ -5,6 +5,10 @@ All notable changes are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+- `--share-page` sends "Share" on a file to another page that makes the link,
+  such as a gateway's, with the file's path filled in.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

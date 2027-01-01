@@ -21,6 +21,8 @@ pub struct Inner {
     pub header_auth: Option<crate::HeaderAuth>,
     /// Public share links are allowed.
     pub shares: bool,
+    /// A page elsewhere that makes links, with `{path}` for the file.
+    pub share_page: Option<String>,
     /// Limits concurrent password hashing, which is deliberately expensive.
     pub hashing: tokio::sync::Semaphore,
 }
